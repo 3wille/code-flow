@@ -187,6 +187,14 @@ impl Canvas {
             return;
         }
         let zoom = zoom.clamp(0.15, 2.5);
+        if let Some(graph) = self.behavior() {
+            let anchor = match focus {
+                Focus::Point(p) => Some(p),
+                _ => None,
+            };
+            graph.zoom(self, zoom, anchor);
+            return;
+        }
         if self.zoom_animation.settling.get() || !self.zoom_animation.actions.borrow().is_empty() {
             self.zoom_animation.defer_zoom(zoom, focus, gesture);
             return;

@@ -77,6 +77,42 @@ pub struct PatchText {
     pub preview: PatchPreview,
     /// Tag name and UTF-8 character range. GTK text iter offsets count characters.
     pub ranges: Vec<(&'static str, i32, i32)>,
+    // One entry per displayed row. A zero line number means the row has no
+    // source on that side (for example, an addition in the pre-image).
+    source_lines: Vec<[u64; 2]>,
+    hunk_starts: Vec<usize>,
+}
+
+impl PatchText {
+    pub(super) fn source_row(&self, line: usize, old: bool) -> Option<(usize, &'static str)> {
+        if line == 0 {
+            return None;
+        }
+        let side = usize::from(!old);
+        let row = self
+            .source_lines
+            .iter()
+            .position(|p| p[side] == line as u64)?;
+        let kind = match self.source_lines[row] {
+            [0, _] => "add",
+            [_, 0] => "del",
+            _ => "context",
+        };
+        Some((row, kind))
+    }
+
+    /// Keep the context local to this hunk: adjacent rendered rows may be
+    /// separated by hundreds of source lines in a unified diff.
+    pub(super) fn excerpt_rows(&self, row: usize) -> std::ops::Range<usize> {
+        let next_hunk = self.hunk_starts.partition_point(|&start| start <= row);
+        let first = self.hunk_starts[next_hunk - 1];
+        let end = self
+            .hunk_starts
+            .get(next_hunk)
+            .copied()
+            .unwrap_or(self.source_lines.len());
+        row.saturating_sub(4).max(first)..(row + 6).min(end)
+    }
 }
 
 /// A contiguous excerpt keeps the displayed old/new line numbers and the
@@ -121,21 +157,26 @@ pub fn patch_text(raw: &str) -> PatchText {
     let mut numbers = None;
     let mut content = String::new();
     let mut ranges = Vec::new();
+    let mut source_lines = Vec::new();
+    let mut hunk_starts = Vec::new();
     let mut offset = 0i32;
     let display = crate::widgets::display_text(raw);
     for line in display.lines() {
         if let Some(captures) = HUNK.captures(line) {
+            hunk_starts.push(source_lines.len());
             numbers = captures[1]
                 .parse::<u64>()
                 .ok()
                 .zip(captures[2].parse::<u64>().ok());
             continue;
         }
+        let mut source = [0, 0];
         let kind = match (numbers.as_mut(), line.as_bytes().first()) {
             (Some((old, new)), Some(&prefix @ (b'+' | b'-' | b' '))) => {
                 let left = if prefix == b'+' {
                     String::new()
                 } else {
+                    source[0] = *old;
                     let n = old.to_string();
                     *old = old.saturating_add(1);
                     n
@@ -143,6 +184,7 @@ pub fn patch_text(raw: &str) -> PatchText {
                 let right = if prefix == b'-' {
                     String::new()
                 } else {
+                    source[1] = *new;
                     let n = new.to_string();
                     *new = new.saturating_add(1);
                     n
@@ -171,6 +213,7 @@ pub fn patch_text(raw: &str) -> PatchText {
             }
             _ => continue,
         };
+        source_lines.push(source);
         content.push_str(line);
         content.push('\n');
         offset += line.chars().count() as i32 + 1;
@@ -199,6 +242,8 @@ pub fn patch_text(raw: &str) -> PatchText {
         content,
         ranges,
         preview,
+        source_lines,
+        hunk_starts,
     }
 }
 

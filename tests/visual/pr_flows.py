@@ -7,8 +7,18 @@ import sys
 import tempfile
 
 from fixture import PATHS, TITLE, prepare
-from navigation import GLib, Atspi, box, children, click, find, midpoint, until
+from navigation import GLib, Atspi, box, children, click, find, midpoint, until as wait_for
 from scenarios import exercise, MAIN, RESULTS, pixels, window_id, xdo
+
+
+def until(description, check, timeout=4):
+    def while_allocating():
+        try:
+            return check()
+        except GLib.Error:
+            # A graph/patch can be replaced between two AT-SPI tree reads.
+            return False
+    return wait_for(description, while_allocating, timeout)
 
 
 def trace_cards(window):
@@ -150,10 +160,105 @@ def check_drag_highlight(window, title):
     raise AssertionError("No visible diff text to drag across")
 
 
-def run(command):
+def check_behavior_graph(command):
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
         env = prepare(home, trace=True)
+        (home / "state/code-flow/help-seen").touch()
+        (home / "state/code-flow/sidebar-hidden").touch()
+        bundle = subprocess.check_output([*command, "--pi-pr-flows", "42"], env=env)
+        flow = json.loads(bundle)["flows"][0]
+        graph = flow["graph"]
+        assert {e["kind"] for e in graph["edges"]} >= {"handoff", "response", "call", "return"}
+        assert len([n for n in graph["nodes"] if n["file"] == PATHS["web"]]) == 2
+        assert sum(s["files"].count(PATHS["web"]) for s in flow["steps"]) == 1
+
+        def review(_):
+            Atspi.init()
+            window = until("review window", lambda: find(Atspi.get_desktop(0), "frame", MAIN))
+            xdo("windowfocus", window_id())
+
+            def control(role, name):
+                return until(name, lambda: find(window, role, name), timeout=15)
+
+            def activate(name):
+                # Native GTK activation also works for a node several screens away.
+                assert control("push button", name).do_action(0), name
+
+            def patch_with(needle):
+                def locate():
+                    queue = [window]
+                    while queue:
+                        elem = queue.pop()
+                        role = elem.get_role_name()
+                        if role == "text" and elem.get_state_set().contains(Atspi.StateType.SHOWING):
+                            value = elem.get_text(0, -1)
+                            if needle in value:
+                                return value
+                        if role not in ("text", "label"):
+                            queue.extend(child for child in children(elem) if child)
+                return until("inspector did not show " + needle, locate)
+
+            activate("Pr · " + TITLE)
+            activate("Review by flow")
+            def check_summaries():
+                for node in graph["nodes"]:
+                    summary = control("label", node["summary"])
+                    heading = control("label", node["title"])
+                    frame = summary.get_parent()
+                    assert frame == heading.get_parent().get_parent().get_parent()
+                    left, top, right, bottom = box(summary)
+                    assert top < bottom <= box(heading)[1], node["title"]
+                    # The final glyph of a wrapped sentence stays in its card.
+                    glyph = summary.get_character_extents(summary.get_character_count() - 1,
+                                                          Atspi.CoordType.SCREEN)
+                    assert left <= glyph.x < right and top <= glyph.y < bottom, node["title"]
+
+            check_summaries()
+            for payload in ("↓ document", "→ publish RPC", "← published record"):
+                edge = control("push button", payload)
+                until("edge caption ellipsized to a few pixels: " + payload,
+                      lambda: box(edge)[2] - box(edge)[0] >= 5 * len(payload))
+            activate("−")
+            check_summaries()
+            activate("85%")
+            activate("Prepare the review model")
+            patch_with("return prepareModel(document);")
+            viewed = control("check box", "File viewed")
+            assert viewed.do_action(0)
+            activate("Request publication")
+            patch_with("return publishRpc(document);")
+            assert viewed.get_state_set().contains(Atspi.StateType.CHECKED)
+            activate("Send the publish request")
+            patch_with('backend.request("publish", document)')
+            assert not viewed.get_state_set().contains(Atspi.StateType.SENSITIVE)
+            activate("Return the published document")
+            snippet = patch_with("published: true")
+            assert "latestSupportedRevision" not in snippet
+            full = control("toggle button", "Full file diff")
+            assert full.do_action(0)
+            patch_with("latestSupportedRevision")
+            picker = control("combo box", "Source · publish.ts")
+            click(*midpoint(picker))
+            xdo("key", "End", "Return")
+            patch_with('it("publishes a document")')
+            activate("Close detail")
+            control("label", "Prepare review")
+            assert not find(window, "check box", "File viewed")
+            destination = RESULTS / "pr_flows"
+            destination.mkdir(exist_ok=True, parents=True)
+            pixels(MAIN).save(destination / "authored-graph.png")
+
+        exercise(command, env, review, None, failure_directory=home)
+
+
+def run(command):
+    check_behavior_graph(command)
+    with tempfile.TemporaryDirectory() as temp:
+        home = Path(temp)
+        env = prepare(home, trace=True)
+        # Old agent exports and rules-based reviews still use the diff-card map.
+        env["CODE_FLOW_FIXTURE_LEGACY_FLOW"] = "1"
         env["GTK_OVERLAY_SCROLLING"] = "1"
         (home / "state/code-flow/help-seen").touch()
         export = subprocess.check_output([*command, "--pr-flows", "42"], env=env)
