@@ -59,6 +59,23 @@ def prepare(home, *, trace=False):
     write("model", 'export const model = "legacy";\n')
     write("worker", 'export const publish = () => false;\n')
     write("other", "Old publishing guide.\n")
+    if trace:
+        # Two flow anchors and one change with no anchor in three distinct hunks.
+        def review_source(prepare, confirm, label):
+            return (
+                f'export function prepareReview(document) {{\n  return {prepare}(document);\n}}\n'
+                'export const reviewStates = [\n  "new",\n  "ready",\n  "done",\n];\n'
+                f'export function confirmReview(document) {{\n  return {confirm}(document);\n}}\n'
+                'export const reviewActions = [\n  "prepare",\n  "confirm",\n  "cancel",\n];\n\n'
+                f'export const confirmationLabel = "{label}";\n'
+            )
+        write("web", review_source("loadDraft", "saveDraft", "Save"))
+        # This boundary exists on both revisions. The review needs it to
+        # connect the new UI action to the handler even though it has no diff.
+        rpc = source / "apps/docs-frontend/src/publishRpc.ts"
+        rpc.parent.mkdir(parents=True, exist_ok=True)
+        rpc.write_text('export function publishRpc(document) {\n'
+                       '  return backend.request("publish", document);\n}\n')
     git("add", ".", cwd=source)
     git("commit", "-m", "Create document model", cwd=source)
     git("switch", "-c", "feature/publishing", cwd=source)
@@ -69,14 +86,15 @@ def prepare(home, *, trace=False):
     write("shared", 'export const format = (name: string) => name.trim();\n')
     write("worker", 'export const publish = () => true;\n')
     if trace:
-        write("web", 'export function prepareReview(document) {\n  return prepareModel(document);\n}\n')
+        write("web", review_source("prepareModel", "publishRpc", "Publish"))
         write("model", 'export function prepareModel(document) {\n  return format(document.name);\n}\n')
         write("shared", 'export function format(name) {\n  return name.trim();\n}\n')
         versions = "\n".join(f"  {n}," for n in range(1, 61))
         write("worker", 'export function publish(document) {\n'
               '  return { ...document, published: true };\n}\n'
               'export const supportedRevisions = [\n' + versions + '\n];\n'
-              'export const latestSupportedRevision = 60;\n')
+              'export const latestSupportedRevision = 60;\n'
+              'backend.handle("publish", publish);\n')
     (source / PATHS["other"]).unlink()
     git("add", ".", cwd=source)
     git("commit", "-m", "Implement document publishing", cwd=source)

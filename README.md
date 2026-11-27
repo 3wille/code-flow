@@ -66,11 +66,21 @@ The review build checks for local changes and in-progress Git operations before 
 
 ### Review a PR by flow
 
-Enter the PR number and choose **Review by flow**. With **Use Pi** selected (the default), Code Flow uses your Pi provider, model and thinking level to trace the pinned comparison in the review clone. Pi receives the changed-file list and patch excerpts and can read the checkout. A bundled adaptation of the Plancraft Flowgen authoring instructions asks it to follow triggers, decisions and outcomes. Code Flow places each patch once, links shared files under **Related diffs**, and lists uncovered paths in **Unassigned changes**. The author credit records the answering model. Reopening the same comparison reuses the local result; refreshing after a new push authors the new comparison. To export this version, run `code-flow --pi-pr-flows PR_NUMBER`.
+Enter the PR number and choose **Review by flow**. With **Use Pi** selected, Code Flow asks your configured Pi provider, model and thinking level to trace the pinned comparison in the separate review clone. The result uses Flowgen's diagram structure. A short sentence above each box explains the operation’s role in the flow. Inside the box, each statement links to its source line. The app verifies each statement against the Git revision before saving the review. Opening the same comparison reuses it. A new PR head gets a new review. To export it, run `code-flow --pi-pr-flows PR_NUMBER`.
 
-Read an authored flow from the top left. Steps advance to the right and called methods sit below their caller. **↓ From 4** at a method identifies step 4 as its caller and gives the condition or data passed. **↑ To 4** describes the result. Turn on **Show all connections** to trace the full call and return paths. **Next →** advances the top-level review order. Each step previews the implementation diff around its first edit. Supporting changes start collapsed underneath it. **Expand diff** opens the full patch in place, and searching for a hidden change reveals the matching line. **Related diffs** jumps to files shared with another step.
+Start at the upper left. Follow the main sequence to the right and calls down into their implementations. Click a statement to open its snippet. The arrows show which data, condition or result crosses between operations. A statement can also show unchanged source for context. Use the detail pane’s picker to inspect an attached test, contract or translation.
 
-Clear **Use Pi** for the deterministic rules view. Steps from a tracked Flowgen definition can carry its call hierarchy. Plain rules appear in horizontal review order. Both views support the same diff navigation and Viewed state. **Back to folders** switches layouts.
+Choose **Approve snippet** or press **V** after reading the excerpt. Each added or removed line counts once across the review, even when snippets overlap or a file appears in several flows. A rename, mode change or binary update can also appear as a reviewable change. **Next unreviewed** takes you to remaining changes in the same file, including edits outside the flow diagram. **Full file diff** opens the entire patch for context. **Changed files** lists the files in the flow, including supporting patches.
+
+Code Flow marks the file **Viewed** when its last change is approved. Clear a snippet’s approval to reopen those changes. The file list shows ○ for unread, ◐ for partially approved and ✓ for viewed. Code Flow saves this progress locally across sessions. Existing Viewed files keep their status.
+
+Clear **Use Pi** for the deterministic rules view. Tracked Flowgen diagrams with source anchors use the same interactive graph. Legacy exports and plain rules retain their file-based layout. **Back to folders** opens the folder map.
+
+To use an existing PNG's Flowgen definition in an exported PR review, run the following from the Code Flow source checkout. Pass the exact title of the flow to update. Open the result with **Import flow JSON** from the folder diff map.
+
+```sh
+node flowgen/attach-diagram.mjs /path/to/review-clone review.json "Connect a workspace" connect.flow.json > connected-review.json
+```
 
 To generate the deterministic rules JSON from a terminal or CI, use the configured separate review clone and GitHub CLI credentials:
 
