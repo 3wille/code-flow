@@ -1,8 +1,8 @@
-@define-color cf_bg #ffffff;
-@define-color cf_panel #f6f8fa;
-@define-color cf_raised #eff2f5;
+@define-color cf_bg #f4f6f8;
+@define-color cf_panel #ffffff;
+@define-color cf_raised #ffffff;
 @define-color cf_hover #e4e9ee;
-@define-color cf_line #c6cdd5;
+@define-color cf_line #b8c4d1;
 @define-color cf_line_strong #858f99;
 @define-color cf_text #1f2328;
 @define-color cf_text_dim #252d36;
@@ -34,4 +34,17 @@
 @define-color cf_current_bg #e2ae31;
 @define-color cf_current_fg #291b00;
 @define-color cf_connector #8493a1;
-@define-color cf_node #44515d;
+@define-color cf_node #30465c;
+@define-color cf_selection_bg #095cb8;
+@define-color cf_selection_fg #ffffff;
+
+/* Use native UI type for controls and prose; patch buffers retain their code font. */
+#code-flow-review button label, #code-flow-review entry, #code-flow-review notebook tab label,
+#code-flow-review .review-title, #code-flow-review .purpose, #code-flow-review .section-title {
+    font-family: "Segoe UI", "Helvetica Neue", "DejaVu Sans", sans-serif;
+}
+#code-flow-review .review-title { font-weight: 600; }
+#code-flow-review .overview-card { border-color: #ced6de; }
+#code-flow-review textview text { background-color: @cf_panel; }
+#code-flow-review button:disabled { opacity: 1; background-color: #edf0f3; border-color: #d1d8df; }
+#code-flow-review button:disabled label { color: #526170; }

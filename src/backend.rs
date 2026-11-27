@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub mod authored;
 pub mod discussions;
 pub mod pi;
 pub type Result<T> = std::result::Result<T, String>;
@@ -70,6 +71,12 @@ fn read_output(mut pipe: impl Read) -> Result<Vec<u8>> {
 
 // Drain both pipes concurrently: patch output and transport diagnostics can each
 // exceed an OS pipe, especially when Git fetches missing partial-clone objects.
+#[cfg(windows)]
+fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+}
+
 pub(crate) fn run(
     root: &Path,
     program: &str,
@@ -84,6 +91,8 @@ pub(crate) fn run(
     // Interrupting either with SIGKILL can leave an index lock or a partial checkout.
     let mutates_clone = program == "git" && matches!(args.first(), Some(&"fetch" | &"checkout"));
     let mut command = Command::new(program);
+    #[cfg(windows)]
+    hide_console(&mut command);
     for (name, _) in env::vars_os() {
         if name.to_string_lossy().starts_with("GIT_") {
             command.env_remove(name);
@@ -483,6 +492,51 @@ pub fn build(
         files,
         scope,
     })
+}
+
+/// Execute our bundled Flowgen engine. The reviewed tree supplies Git blobs and JSON data only.
+pub fn generate_flows(
+    root: &Path,
+    merge: &str,
+    head: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<u8>> {
+    let script = concat!(include_str!("../flowgen/automatic.mjs"),
+        "\nconst rules = process.argv[3] === 'plancraft/plancraft' ? ",
+        include_str!("../flowgen/plancraft.json"),
+        " : []; console.log(JSON.stringify(generate('.',process.argv[1],process.argv[2],rules),null,2));");
+    run(
+        root,
+        "node",
+        &[
+            "--input-type=module",
+            "-e",
+            script,
+            merge,
+            head,
+            &repo_name(),
+        ],
+        cancel,
+    )
+    .map_err(|e| format!("Flowgen could not generate the review. {e}"))
+}
+
+pub fn export_authored_flows(number: u64) -> Result<Vec<u8>> {
+    let root = review_root();
+    let metadata = overview(&root, "", Some(&number.to_string()))?.ok_or("PR not found")?;
+    let cancel = AtomicBool::new(false);
+    let review = build(&root, "", "", Some(&metadata), &cancel, |_,_,_| {})?;
+    authored::generate(&root, &review, &cancel)
+}
+
+/// Headless PR export pins the same GitHub comparison as the desktop review.
+pub fn export_pr_flows(number: u64) -> Result<Vec<u8>> {
+    let root = review_root();
+    let repo = Clone::open(&root, None)?;
+    let _guard = repo.review_lock(true)?;
+    let metadata = overview(&root, "", Some(&number.to_string()))?.ok_or("PR not found")?;
+    let (head, base, _) = pr_snapshot(&repo, number, &metadata, &metadata, |_| {})?;
+    generate_flows(&root, &base, &head, None)
 }
 
 pub fn open_in_zed(root: &Path, path: &str, line: Option<u32>, column: Option<u32>) -> Result<()> {

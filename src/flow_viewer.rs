@@ -879,7 +879,7 @@ fn diff_snapshot(root: &Path, base: &str, cancel: &AtomicBool) -> Result<Scene> 
     Ok(scene)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;

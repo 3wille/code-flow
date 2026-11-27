@@ -1,0 +1,170 @@
+[
+  {
+    "title": "Connect or reconnect an e-invoicing account",
+    "steps": [
+      {
+        "purpose": "Decide which account to use",
+        "paths": [
+          "pkgs/einvoice/**/connectEndpoint.*",
+          "pkgs/einvoice/**/flows/*onnectEInvoice.*",
+          "pkgs/einvoice/**/connection/*Vat.*"
+        ]
+      },
+      {
+        "purpose": "Read the provider’s registered account identity",
+        "paths": [
+          "pkgs/einvoice/**/b2brouter/*ccountIdentity.*",
+          "pkgs/einvoice/**/b2brouter/accountExists.*",
+          "pkgs/einvoice/**/createB2BRouterTransmissionRepository.*"
+        ]
+      },
+      {
+        "purpose": "Replace or configure the provider account",
+        "paths": [
+          "pkgs/einvoice/**/replaceEInvoiceAccount.*",
+          "pkgs/einvoice/**/b2brouter/connect.*",
+          "pkgs/einvoice/**/b2brouter/*Vat*",
+          "pkgs/einvoice/**/b2brouter/*ConnectionValidation*",
+          "pkgs/einvoice/**/b2brouter/updateEInvoiceAccount.*",
+          "pkgs/einvoice/**/b2brouter/*TaxReport*"
+        ]
+      },
+      {
+        "purpose": "Persist the current account and replacement state",
+        "paths": [
+          "pkgs/einvoice/**/createEInvoiceRepository.*",
+          "pkgs/einvoice/**/eInvoiceAccountReplacement.*",
+          "pkgs/einvoice/**/eInvoiceConfigurationRepository.*",
+          "pkgs/einvoice/**/firestoreCollections.*"
+        ]
+      },
+      {
+        "purpose": "Maintain account-specific contact mappings",
+        "paths": [
+          "pkgs/einvoice/**/b2brouter/contacts/**",
+          "pkgs/einvoice/**/syncB2BRouterContact*/**"
+        ]
+      },
+      {
+        "purpose": "Apply Italian invoicing settings",
+        "paths": [
+          "pkgs/einvoice/**/*orfettario*",
+          "pkgs/einvoice/**/*ItalianInvoicingSetup*",
+          "pkgs/workspace/**/*orfettario*"
+        ]
+      },
+      {
+        "purpose": "Synchronize workspace account settings",
+        "paths": [
+          "pkgs/einvoice/**/syncEInvoiceAccountAfterWorkspaceUpdate/**"
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Receive supplier invoices",
+    "steps": [
+      {
+        "purpose": "Receive the provider webhook",
+        "paths": [
+          "pkgs/einvoice/**/processEInvoiceIncomingInvoiceWebhook.*",
+          "pkgs/einvoice/**/readIncomingB2BRouterAccount.*"
+        ]
+      },
+      {
+        "purpose": "Catch up pending imports",
+        "paths": [
+          "pkgs/einvoice/**/*PendingB2BRouterImports.*",
+          "pkgs/einvoice/**/importB2BRouterInvoicePage.*",
+          "pkgs/einvoice/**/incomingCatchUpRepository.*"
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Match an Italian invoice receipt",
+    "steps": [
+      {
+        "purpose": "Look up the original invoice and receipt",
+        "paths": [
+          "pkgs/einvoice/**/*diReceipt*",
+          "pkgs/einvoice/**/sdi/receipts/**"
+        ]
+      },
+      {
+        "purpose": "Determine correction eligibility",
+        "paths": [
+          "pkgs/einvoice/**/sdi/resend/**"
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Publish or retry an outgoing invoice",
+    "steps": [
+      {
+        "purpose": "Prepare and validate the document",
+        "paths": [
+          "apps/api/**/publishDocumentHelpers/**",
+          "apps/api/**/validateInvoiceWithProvider.*",
+          "pkgs/document/**/publishing/**",
+          "docs/adr/*vat-at-send-time*"
+        ]
+      },
+      {
+        "purpose": "Resolve the provider context and retry delivery",
+        "paths": [
+          "pkgs/einvoice/**/resolveEInvoiceContext.*",
+          "pkgs/einvoice/**/resendEInvoice.*"
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Show the connection result",
+    "steps": [
+      {
+        "purpose": "Propagate the connection response",
+        "paths": [
+          "pkgs/einvoice/**/callConnectWorkspace.*",
+          "pkgs/einvoice/**/eInvoiceConnectionAtoms.*"
+        ]
+      },
+      {
+        "purpose": "Localize the e-invoicing interface",
+        "paths": [
+          "pkgs/einvoice/**/locales/**"
+        ]
+      }
+    ]
+  },
+  {
+    "title": "Shared contracts and infrastructure",
+    "steps": [
+      {
+        "purpose": "Define and expose e-invoicing interfaces",
+        "paths": [
+          "pkgs/einvoice/**/src/contract.*",
+          "pkgs/einvoice/**/src/schemas.*",
+          "pkgs/einvoice/**/src/ports.*",
+          "pkgs/einvoice/**/src/index.*",
+          "pkgs/einvoice/einvoice-backend-functions/src/eInvoice.ts"
+        ]
+      },
+      {
+        "purpose": "Enforce database access rules",
+        "paths": [
+          "pkgs/foundations/firebase/**/firestore.rules*"
+        ]
+      },
+      {
+        "purpose": "Supply test fixtures and configuration",
+        "paths": [
+          "pkgs/einvoice/**/testing/**",
+          "pkgs/einvoice/**/vitest.config.*",
+          "pkgs/workspace/**/testing/**"
+        ]
+      }
+    ]
+  }
+]

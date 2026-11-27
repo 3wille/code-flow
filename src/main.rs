@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod backend;
 mod canvas;
@@ -9,7 +11,6 @@ mod widgets;
 
 use std::{
     fs, io,
-    os::fd::AsRawFd,
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -25,9 +26,25 @@ fn session_log() -> io::Result<PathBuf> {
     let file = fs::File::create_new(&path)?;
     eprintln!("Code Flow session log: {}", path.display());
     // Capture GTK, subprocess and Rust diagnostics for Finder and desktop launches.
+    #[cfg(unix)]
     for fd in [libc::STDERR_FILENO, libc::STDOUT_FILENO] {
+        use std::os::fd::AsRawFd;
         if unsafe { libc::dup2(file.as_raw_fd(), fd) } < 0 {
             return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::IntoRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetStdHandle(kind: u32, handle: *mut std::ffi::c_void) -> i32;
+        }
+        let handle = file.into_raw_handle();
+        for kind in [-11i32, -12] {
+            if unsafe { SetStdHandle(kind as u32, handle) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
         }
     }
     eprintln!(
@@ -43,11 +60,11 @@ enum Mode {
     Review,
     Flow(Option<PathBuf>),
     Validate(PathBuf),
+    PrFlows(u64, bool),
     Help,
 }
 
 fn arguments() -> anyhow::Result<(Mode, PathBuf)> {
-    use std::os::unix::ffi::OsStrExt;
     let mut args = std::env::args_os().skip(1).peekable();
     let mut root = std::env::var_os("CODE_FLOW_ROOT")
         .map(PathBuf::from)
@@ -57,6 +74,15 @@ fn arguments() -> anyhow::Result<(Mode, PathBuf)> {
     };
     if command == "--help" || command == "-h" {
         return Ok((Mode::Help, root));
+    }
+    if command == "--pr-flows" || command == "--pi-pr-flows" {
+        let number = args
+            .next()
+            .and_then(|v| v.to_str()?.parse::<u64>().ok())
+            .filter(|&n| n > 0)
+            .ok_or_else(|| anyhow::anyhow!("Expected a positive PR number"))?;
+        anyhow::ensure!(args.next().is_none(), "Expected one PR number");
+        return Ok((Mode::PrFlows(number, command == "--pi-pr-flows"), root));
     }
     let validate = command == "--validate-flow";
     anyhow::ensure!(
@@ -81,13 +107,14 @@ fn arguments() -> anyhow::Result<(Mode, PathBuf)> {
                 );
                 continue;
             }
-            if let Some(path) = arg.as_os_str().as_bytes().strip_prefix(b"--root=") {
+            if let Some(path) = arg.as_os_str().as_encoded_bytes().strip_prefix(b"--root=") {
                 anyhow::ensure!(!path.is_empty(), "Expected a source checkout path");
-                root = std::ffi::OsStr::from_bytes(path).into();
+                // Removing an ASCII prefix leaves the OS string encoding intact.
+                root = unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(path) }.into();
                 continue;
             }
             anyhow::ensure!(
-                !arg.as_os_str().as_bytes().starts_with(b"-"),
+                !arg.as_os_str().as_encoded_bytes().starts_with(b"-"),
                 "Unknown option: {}",
                 arg.to_string_lossy()
             );
@@ -107,7 +134,18 @@ fn run() -> anyhow::Result<()> {
     let (mode, root) = arguments()?;
     match mode {
         Mode::Help => {
-            println!("code-flow\ncode-flow --flow [FILE] [--root CHECKOUT]\ncode-flow --validate-flow FILE [--root CHECKOUT]");
+            println!("code-flow\ncode-flow --pr-flows PR_NUMBER\ncode-flow --pi-pr-flows PR_NUMBER\ncode-flow --flow [FILE] [--root CHECKOUT]\ncode-flow --validate-flow FILE [--root CHECKOUT]");
+            return Ok(());
+        }
+        Mode::PrFlows(number, authored) => {
+            use std::io::Write;
+            let result = if authored {
+                backend::export_authored_flows(number)
+            } else {
+                backend::export_pr_flows(number)
+            };
+            let bytes = result.map_err(anyhow::Error::msg)?;
+            io::stdout().lock().write_all(&bytes)?;
             return Ok(());
         }
         Mode::Validate(file) => {

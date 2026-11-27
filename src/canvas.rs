@@ -5,6 +5,7 @@ mod model;
 mod pan;
 mod progress;
 mod render;
+mod review_flow;
 mod zoom;
 
 use gtk::prelude::*;
@@ -44,6 +45,7 @@ pub type OpenFile = Rc<dyn Fn(&str)>;
 type CameraUpdate = Box<dyn FnOnce(&Rc<Canvas>)>;
 
 pub struct Canvas {
+    pub merge: String,
     pub widget: gtk::Box,
     pub scroll: gtk::ScrolledWindow,
     board: RefCell<gtk::Layout>,
@@ -53,6 +55,7 @@ pub struct Canvas {
     info: gtk::Label,
     count: gtk::Label,
     references: gtk::CheckButton,
+    all_connections: gtk::CheckButton,
     path_label: gtk::Label,
     file_label: gtk::Label,
     sticky: gtk::CheckButton,
@@ -62,8 +65,10 @@ pub struct Canvas {
     search_entry: gtk::SearchEntry,
     search_count: gtk::Label,
 
+    flow: RefCell<Option<review_flow::ReviewFlow>>,
     files: Vec<FilePatch>,
     patches: Vec<PatchText>,
+    expanded_diffs: RefCell<HashSet<usize>>,
     natural_sizes: render::NaturalSizes,
     navigation: RefCell<model::Navigation>,
     paths: HashMap<String, usize>,
@@ -92,10 +97,22 @@ pub struct Canvas {
 }
 
 impl Canvas {
+    pub fn shows_flow(&self) -> bool {
+        self.flow.borrow().is_some()
+    }
+    pub fn is_authored(&self) -> bool {
+        self.flow
+            .borrow()
+            .as_ref()
+            .is_some_and(|f| f.author.is_some())
+    }
+
     pub fn new(
         files: Vec<FilePatch>,
         scope: &str,
+        merge: &str,
         head: &str,
+        bundle: Option<&[u8]>,
         open: Option<OpenFile>,
     ) -> Result<Rc<Self>, String> {
         let progress = Progress::open(scope, head)?;
@@ -107,6 +124,9 @@ impl Canvas {
             }
             paths.insert(f.path.clone(), i);
         }
+        let flow = bundle
+            .map(|bytes| review_flow::ReviewFlow::parse(bytes, merge, head, &paths))
+            .transpose()?;
         let widget = gtk::Box::new(V, 8);
         let tools = gtk::Box::new(H, 8);
         let zoom_out = gtk::Button::with_label("−");
@@ -123,6 +143,11 @@ impl Canvas {
         spec.set_tooltip_text(Some(
             "Hide spec/test files (*.spec.*, *.test.*, test_*.py, spec folders) to reduce noise",
         ));
+        let import = gtk::Button::with_label(if flow.is_some() {
+            "Back to folders"
+        } else {
+            "Import flow JSON"
+        });
         tools.pack_start(&spec, false, false, 0);
         let info = gtk::Label::new(None);
         info.set_ellipsize(pango::EllipsizeMode::End);
@@ -135,10 +160,49 @@ impl Canvas {
         help.set_ellipsize(pango::EllipsizeMode::End);
         help.set_max_width_chars(24);
         help.set_tooltip_text(Some(hint));
+        help.set_no_show_all(true);
+        help.set_visible(flow.is_none());
         tools.pack_start(&help, true, true, 12);
+        let legend = review_flow::legend();
+        legend.set_visible(flow.is_some());
+        tools.pack_start(&legend, false, false, 4);
+        tools.pack_end(&import, false, false, 0);
         widget.pack_start(&tools, false, false, 0);
         let references = gtk::CheckButton::with_label("Reference mode");
-        widget.pack_start(&references, false, false, 8);
+        let all_connections = gtk::CheckButton::with_label("Show all connections");
+        all_connections.set_no_show_all(true);
+        all_connections.set_visible(flow.is_some());
+        all_connections.set_tooltip_text(Some("Draw the complete paths between callers and called methods."));
+        let row = gtk::Box::new(H, 8);
+        let picker = gtk::ComboBoxText::new();
+        picker.set_tooltip_text(Some("Choose a flow. Follow calls down, returns back up, and the next top-level step to the right."));
+        for cell in picker.cells() {
+            if let Ok(text) = cell.downcast::<gtk::CellRendererText>() {
+                text.set_max_width_chars(58);
+                text.set_ellipsize(pango::EllipsizeMode::Middle);
+            }
+        }
+        let related = gtk::MenuButton::new();
+        related.set_label("Related diffs");
+        related.set_no_show_all(true);
+        let credit = gtk::Label::new(flow.as_ref().and_then(|f| f.author.as_deref()));
+        credit.set_no_show_all(true);
+        if let Some(flow) = &flow {
+            for (i, title) in flow.titles.iter().enumerate() {
+                let count = flow.positions.iter().filter(|p| p.0 == i).count();
+                picker.append_text(&format!("{title} ({count})"));
+            }
+            picker.set_active(Some(0));
+            row.pack_start(&picker, false, false, 0);
+        }
+        row.pack_start(&related, false, false, 0);
+        row.pack_start(&all_connections, false, false, 0);
+        credit.set_ellipsize(pango::EllipsizeMode::End);
+        credit.set_tooltip_text(credit.text().as_str().into());
+        row.pack_start(&credit, false, false, 0);
+        credit.set_visible(flow.as_ref().is_some_and(|f| f.author.is_some()));
+        row.pack_start(&references, false, false, 8);
+        widget.pack_start(&row, false, false, 0);
 
         let search_bar = gtk::Box::new(H, 8);
         search_bar.set_no_show_all(true);
@@ -162,6 +226,7 @@ impl Canvas {
         path_label.set_ellipsize(pango::EllipsizeMode::Middle);
         crate::theme::style(&path_label, "muted");
         let file_label = gtk::Label::new(None);
+        file_label.set_ellipsize(pango::EllipsizeMode::End);
         for label in [&path_label, &file_label] {
             label.set_xalign(0.0);
             label.set_selectable(true);
@@ -180,6 +245,9 @@ impl Canvas {
         widget.pack_start(&location, false, false, 0);
 
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        // Keep the native scrollbar hit targets outside the selectable diff surface.
+        scroll.set_overlay_scrolling(false);
+        crate::theme::style(&scroll, "review-scroll");
         scroll.set_kinetic_scrolling(true);
         let board = gtk::Layout::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.add(&board);
@@ -189,10 +257,28 @@ impl Canvas {
         preview.set_no_show_all(true);
         viewport.add_overlay(&preview);
         viewport.set_overlay_pass_through(&preview, false);
+        // The zoom preview accepts pointer input, but its window must never
+        // overlap the native scrollbar tracks around the map.
+        scroll.connect_size_allocate(glib::clone!(@weak preview => move |scroll, _| {
+            let Some(page) = scroll.child() else { return };
+            let Some((x, y)) = page.translate_coordinates(scroll, 0, 0) else { return };
+            let left = x.max(0);
+            let right = (scroll.allocated_width() - x - page.allocated_width()).max(0);
+            let (start, end) = if scroll.direction() == gtk::TextDirection::Rtl {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            preview.set_margin_start(start);
+            preview.set_margin_end(end);
+            preview.set_margin_top(y.max(0));
+            preview.set_margin_bottom((scroll.allocated_height() - y - page.allocated_height()).max(0));
+        }));
         widget.pack_start(&viewport, true, true, 0);
         let patches = files.iter().map(|f| patch_text(&f.patch)).collect();
         let natural_sizes = render::NaturalSizes::new(files.len());
         let canvas = Rc::new(Self {
+            merge: merge.to_owned(),
             widget,
             scroll,
             board: RefCell::new(board),
@@ -202,6 +288,7 @@ impl Canvas {
             info,
             count,
             references,
+            all_connections,
             path_label,
             file_label,
             sticky,
@@ -210,9 +297,11 @@ impl Canvas {
             search_bar,
             search_entry,
             search_count,
+            flow: RefCell::new(flow),
             files,
             patches,
             natural_sizes,
+            expanded_diffs: RefCell::default(),
             navigation: RefCell::default(),
             paths,
             progress,
@@ -238,6 +327,56 @@ impl Canvas {
             generation: Cell::default(),
             camera_updates: RefCell::default(),
         });
+        let update_links = glib::clone!(@weak canvas, @weak related => move |picker: &gtk::ComboBoxText| {
+            let menu = gtk::Menu::new();
+            let flow = canvas.flow.borrow();
+            let entries = picker.active().and_then(|i|flow.as_ref()?.links.get(i as usize));
+            for (step,path) in entries.into_iter().flatten() {
+                let item = gtk::MenuItem::with_label(&format!("{step} → {path}"));
+                let path=path.clone();
+                item.connect_activate(glib::clone!(@weak canvas => move |_|canvas.jump_to_file(&path)));
+                menu.append(&item);
+            }
+            menu.show_all();
+            related.set_popup(Some(&menu));
+            related.set_visible(!menu.children().is_empty());
+        });
+        update_links(&picker);
+        picker.connect_changed(update_links);
+        picker.connect_changed(glib::clone!(@weak canvas => move |picker| {
+            if let Some(column) = picker.active() {
+                let target = canvas.flow.borrow().as_ref().and_then(|flow| {
+                    flow.positions.iter().enumerate()
+                        .filter(|(i, p)| p.0 == column as usize && (!canvas.spec.is_active() || !is_spec(&canvas.files[*i].path)))
+                        .min_by_key(|(_, p)| (flow.grid[p.0][p.1], p.2)).map(|(i, _)| i)
+                });
+                if let Some(i) = target { canvas.jump_to_file(&canvas.files[i].path); }
+            }
+        }));
+        let merge = merge.to_owned();
+        let head = head.to_owned();
+        let saved_flow = RefCell::new(None);
+        import.connect_clicked(glib::clone!(@weak canvas => move |button| {
+            if picker.parent().is_some() {
+                let previous = canvas.flow.replace(saved_flow.take());
+                saved_flow.replace(previous);
+                let showing = canvas.flow.borrow().is_some();
+                button.set_label(if showing { "Back to folders" } else { "Review by flow" });
+                picker.set_visible(showing);
+                credit.set_visible(showing && canvas.is_authored());
+                related.set_visible(showing && picker.active().is_some_and(|i|canvas.flow.borrow().as_ref().is_some_and(|f|!f.links[i as usize].is_empty())));
+                canvas.clear_selection();
+                canvas.active.set(None);
+                canvas.render();
+                picker.set_active(Some(0));
+                canvas.pan_to((0.0, 0.0));
+            } else {
+                canvas.toggle_review_flow(button, &merge, &head);
+            }
+            legend.set_visible(canvas.shows_flow());
+            canvas.all_connections.set_visible(canvas.shows_flow());
+            help.set_visible(!canvas.shows_flow());
+        }));
         for (button, action) in [(&zoom_in, 1.2), (&zoom_out, 1.0 / 1.2), (&reset, 0.0)] {
             let weak = Rc::downgrade(&canvas);
             button.connect_clicked(move |_| {
@@ -250,6 +389,14 @@ impl Canvas {
                 }
             });
         }
+        canvas
+            .all_connections
+            .connect_toggled(glib::clone!(@weak canvas => move |_| {
+                canvas.render();
+                if let Some(i) = canvas.active.get() {
+                    canvas.after_layout(move |c| c.center_view(i));
+                }
+            }));
         canvas
             .references
             .connect_toggled(glib::clone!(@weak canvas => move |_| {
@@ -357,7 +504,7 @@ impl Canvas {
         // The review builder deliberately does not resolve or infer dependency
         // edges. Preserve the original per-file summary when the mode is used.
         let summary = self.active_file().filter(|_| self.references.is_active()).map(|file| {
-            format!("Reference links for {}\nResolved from source in this PR checkout. Lines show where each link occurs.\n\nNo direct links to or from other changed files.", file.path)
+            format!("Reference links for {}\nFile dependencies are not analyzed for this review.", file.path)
         });
         self.references.set_tooltip_text(summary.as_deref());
     }
@@ -386,7 +533,18 @@ impl Canvas {
                 folder.replace('/', " › ")
             });
             self.path_label.set_tooltip_text(Some(&file.path));
-            self.file_label.set_text(name);
+            if let Some(flow) = self.flow.borrow().as_ref() {
+                let (column, step, _) = flow.positions[i];
+                let context = format!(
+                    "{} › {} · {}",
+                    flow.titles[column], flow.steps[column][step], name
+                );
+                self.file_label.set_text(&context);
+                self.file_label.set_tooltip_text(Some(&context));
+            } else {
+                self.file_label.set_text(name);
+                self.file_label.set_tooltip_text(None);
+            }
             self.sticky.set_active(self.viewed.borrow().contains(&i));
             self.open_button
                 .set_sensitive(self.open.is_some() && !file.status.starts_with('D'));
@@ -498,10 +656,19 @@ impl Canvas {
         let end = buffer.iter_at_offset(hit.end);
         if current {
             buffer.apply_tag_by_name("search-current", &start, &end);
-            let top = text.allocation().y();
-            self.scroll
-                .vadjustment()
-                .set_value(card.rect.y + (top + text.iter_location(&start).y()) as f64);
+            let glyph = text.iter_location(&start);
+            let (x, y) =
+                text.buffer_to_window_coords(gtk::TextWindowType::Widget, glyph.x(), glyph.y());
+            if let Some((x, y)) = text.translate_coordinates(&card.frame, x, y) {
+                let x = card.rect.x + f64::from(x);
+                let y = card.rect.y + f64::from(y);
+                self.scroll
+                    .hadjustment()
+                    .clamp_page((x - 12.0).max(0.0), x + 12.0);
+                self.scroll
+                    .vadjustment()
+                    .clamp_page((y - 12.0).max(0.0), y + f64::from(glyph.height()) + 12.0);
+            }
         } else {
             buffer.remove_tag_by_name("search-current", &start, &end);
         }

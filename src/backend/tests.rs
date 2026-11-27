@@ -33,7 +33,10 @@ fn git(root: &Path, args: &[&str]) -> String {
         .unwrap();
     assert!(
         result.status.success(),
-        "git {args:?}: {}",
+        "git {args:?} in {} ({}): {}{}",
+        root.display(),
+        result.status,
+        String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
     String::from_utf8_lossy(&result.stdout).trim_end().into()
@@ -94,10 +97,19 @@ impl Fixture {
 fn branch_comparison_preserves_literal_paths_renames_and_file_commits() {
     let f = Fixture::new();
     git(&f.source, &["switch", "-qc", "topic"]);
-    let name = "literal[abc] with space\nline.txt";
+    let name = if cfg!(windows) {
+        "literal[abc] with space.txt"
+    } else {
+        "literal[abc] with space\nline.txt"
+    };
+    let special = if cfg!(windows) {
+        "[special]"
+    } else {
+        ":[special]"
+    };
     fs::rename(f.source.join("base"), f.source.join(name)).unwrap();
     let touch = f.commit("Rename to unusual path");
-    fs::write(f.source.join(":[special]"), b"\0\x01\x02").unwrap();
+    fs::write(f.source.join(special), b"\0\x01\x02").unwrap();
     let head = f.commit("Add binary with literal pathspec");
     git(&f.source, &["push", "-q", "origin", "topic"]);
     let (_, default) = branches(&f.clone, true).unwrap();
@@ -119,11 +131,7 @@ fn branch_comparison_preserves_literal_paths_renames_and_file_commits() {
     assert!(rename.status.starts_with('R'));
     assert!(rename.patch.contains("rename from base"));
     assert_eq!(rename.file_commit.as_deref(), Some(touch.as_str()));
-    let binary = review
-        .files
-        .iter()
-        .find(|x| x.path == ":[special]")
-        .unwrap();
+    let binary = review.files.iter().find(|x| x.path == special).unwrap();
     assert!(binary.patch.contains("Binary files"));
     assert_eq!(git(&f.clone, &["rev-parse", "HEAD"]), head);
     assert_eq!(git(&f.clone, &["branch", "--show-current"]), "");
@@ -261,6 +269,7 @@ fn default_state_stays_in_place_and_pr_numbers_are_isolated_across_custom_reposi
     assert_eq!(first, repository_state_dir(base, "team/first"));
 }
 
+#[cfg(unix)]
 #[test]
 fn zed_receives_absolute_source_coordinates_and_reports_launch_errors_to_the_window() {
     if let Some(root) = env::var_os("CODE_FLOW_ZED_TEST_CHILD") {

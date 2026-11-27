@@ -190,7 +190,7 @@ pub fn help(parent: &gtk::Window) -> gtk::Window {
                 ("Hide specs", "Remove test and spec files from the map"),
                 (
                     "Reference mode",
-                    "Show which changed files the selected file uses, and which use it",
+                    "Show the dependency-analysis status for the selected file in a tooltip",
                 ),
             ],
         ),

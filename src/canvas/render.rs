@@ -1,3 +1,5 @@
+mod flow_grid;
+
 use super::*;
 use crate::theme;
 use std::{
@@ -40,6 +42,8 @@ impl Styles {
         let mut css = BTreeMap::new();
         for (bg, fg) in [
             ("panel", "node"),
+            ("bg", "muted"),
+            ("bg", "accent"),
             ("good_bg", "good"),
             ("bad_bg", "bad"),
             ("warn_bg", "warn"),
@@ -47,7 +51,6 @@ impl Styles {
             ("good", "good"),
             ("bad", "bad"),
             ("warn", "warn"),
-            ("bg", "text_dim"),
         ] {
             css.insert(
                 (bg, fg),
@@ -150,6 +153,7 @@ pub(super) struct NaturalSizes {
     folder_heights: RefCell<HashMap<String, i32>>,
     headers: Vec<OnceCell<i32>>,
     bodies: Vec<OnceCell<i32>>,
+    previews: Vec<OnceCell<i32>>,
     styles: OnceCell<Styles>,
 }
 
@@ -159,6 +163,7 @@ impl NaturalSizes {
             folder_heights: RefCell::default(),
             headers: vec![OnceCell::new(); files],
             bodies: vec![OnceCell::new(); files],
+            previews: vec![OnceCell::new(); files],
             styles: OnceCell::new(),
         }
     }
@@ -206,11 +211,23 @@ impl NaturalSizes {
         let Some(text) = body else {
             return header;
         };
-        let body = self.bodies[i].get_or_init(|| {
+        let preview = c.visible_diff(i) == DiffMode::Preview;
+        let cache = if preview {
+            &self.previews
+        } else {
+            &self.bodies
+        };
+        let body = cache[i].get_or_init(|| {
             if unit_zoom {
                 height - header
             } else {
-                patch_size(text, &c.patches[i].content, &self.unit_styles().font).1
+                let patch = &c.patches[i];
+                let snippet = if preview {
+                    &patch.content[patch.preview.bytes.clone()]
+                } else {
+                    &patch.content
+                };
+                patch_size(text, snippet, &self.unit_styles().font).1
             }
         });
         header + body
@@ -224,6 +241,8 @@ pub(super) struct Layout {
     order: Vec<(usize, usize)>,
     index: usize,
     styles: Styles,
+    flow_cells: Vec<flow_grid::FlowCell>,
+    flow_column_offset: usize,
     column: Option<usize>,
     column_x: f64,
     right: f64,
@@ -236,6 +255,7 @@ pub(super) struct Layout {
 
 impl Layout {
     pub(super) fn new(c: &Canvas, board: gtk::Layout, z: f64) -> Self {
+        let flow = c.flow.borrow();
         let mut order: Vec<_> = c
             .files
             .iter()
@@ -243,16 +263,28 @@ impl Layout {
             .filter(|(_, f)| !c.spec.is_active() || !is_spec(&f.path))
             .map(|(i, f)| {
                 (
-                    COLUMNS
-                        .iter()
-                        .position(|&name| name == group(&f.path))
-                        .unwrap_or(4),
+                    flow.as_ref()
+                        .map(|flow| flow.positions[i].0)
+                        .unwrap_or_else(|| {
+                            COLUMNS
+                                .iter()
+                                .position(|&name| name == group(&f.path))
+                                .unwrap_or(4)
+                        }),
                     i,
                 )
             })
             .collect();
         order.sort_by(|&(col, a), &(col2, b)| {
-            col.cmp(&col2).then(c.files[a].path.cmp(&c.files[b].path))
+            if let Some(flow) = flow.as_ref() {
+                let reading_order = |i: usize| {
+                    let (group, step, file) = flow.positions[i];
+                    (group, flow.grid[group][step], step, file)
+                };
+                reading_order(a).cmp(&reading_order(b))
+            } else {
+                col.cmp(&col2).then(c.files[a].path.cmp(&c.files[b].path))
+            }
         });
         Self {
             board,
@@ -261,6 +293,8 @@ impl Layout {
             order,
             index: 0,
             styles: Styles::new(z),
+            flow_cells: Vec::new(),
+            flow_column_offset: 0,
             column: None,
             column_x: 40.0 * z,
             right: 0.0,
@@ -273,6 +307,11 @@ impl Layout {
     }
     pub(super) fn draw_next(&mut self, c: &Rc<Canvas>) -> Option<usize> {
         let &(column, index) = self.order.get(self.index)?;
+        if let Some(flow) = c.flow.borrow().as_ref() {
+            self.draw_flow_card(c, flow, column, index);
+            self.index += 1;
+            return Some(index);
+        }
         let f = &c.files[index];
         let z = self.zoom;
         if self.column != Some(column) {
@@ -284,13 +323,10 @@ impl Layout {
             self.y = 85.0 * z;
             self.logical_y = 85;
             self.right = self.column_x + 600.0 * z;
-            self.put(
-                &self
-                    .styles
-                    .label(&COLUMNS[column].to_uppercase(), "panel", "node", z),
-                self.column_x,
-                25.0 * z,
-            );
+            let title = COLUMNS[column].to_uppercase();
+            let label = self.styles.label(&title, "panel", "node", z);
+            let (width, _) = self.put(&label, self.column_x, 25.0 * z);
+            self.right = self.right.max(self.column_x + width);
         }
         let parts: Vec<_> = f.path.split('/').collect();
         let mut prefix = String::new();
@@ -415,6 +451,13 @@ impl Layout {
     }
 }
 
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum DiffMode {
+    Header,
+    Preview,
+    Full,
+}
+
 impl Canvas {
     pub fn cancel_render(&self) {
         self.cancel_zoom();
@@ -512,6 +555,34 @@ impl Canvas {
         }
     }
 
+    fn default_diff(&self, i: usize) -> DiffMode {
+        let flow = self.flow.borrow();
+        let Some(flow) = flow.as_ref() else {
+            return DiffMode::Full;
+        };
+        if flow.positions[i].2 > 0 {
+            return DiffMode::Header;
+        }
+        let patch = &self.patches[i];
+        if patch.preview.bytes.len() < patch.content.len() {
+            DiffMode::Preview
+        } else {
+            DiffMode::Full
+        }
+    }
+
+    fn visible_diff(&self, i: usize) -> DiffMode {
+        if self.hits.borrow().iter().any(|hit| hit.file == i) {
+            DiffMode::Full
+        } else if self.viewed.borrow().contains(&i) {
+            DiffMode::Header
+        } else if self.expanded_diffs.borrow().contains(&i) {
+            DiffMode::Full
+        } else {
+            self.default_diff(i)
+        }
+    }
+
     fn make_card(
         self: &Rc<Self>,
         i: usize,
@@ -545,7 +616,41 @@ impl Canvas {
                 }
             }
         });
-        if viewed.is_active() && !self.hits.borrow().iter().any(|hit| hit.file == i) {
+        let patch = &self.patches[i];
+        let mode = self.visible_diff(i);
+        let has_hits = self.hits.borrow().iter().any(|hit| hit.file == i);
+        if self.default_diff(i) != DiffMode::Full && !viewed.is_active() && !has_hits {
+            let full = mode == DiffMode::Full;
+            let toggle =
+                gtk::Button::with_label(if full { "Collapse diff" } else { "Expand diff" });
+            toggle.style_context().add_provider(
+                &styles.controls[status_colors(&file.status).1],
+                PRIORITY + 1,
+            );
+            let rows = patch.preview.total_lines;
+            let hint = match mode {
+                DiffMode::Header => format!("Open all {rows} diff rows"),
+                DiffMode::Preview => format!("Previewing 8 of {rows} diff rows"),
+                DiffMode::Full => format!("Showing all {rows} diff rows"),
+            };
+            toggle.set_tooltip_text(Some(&hint));
+            header.pack_start(&toggle, false, false, 0);
+            let weak = Rc::downgrade(self);
+            toggle.connect_clicked(move |_| {
+                if let Some(c) = weak.upgrade() {
+                    c.after_zoom(move |c| {
+                        if full {
+                            c.expanded_diffs.borrow_mut().remove(&i);
+                        } else {
+                            c.expanded_diffs.borrow_mut().insert(i);
+                        }
+                        c.render();
+                        c.jump_to_file(&c.files[i].path);
+                    });
+                }
+            });
+        }
+        if mode == DiffMode::Header {
             return (frame, header, None);
         }
         let text = gtk::TextView::new();
@@ -553,10 +658,18 @@ impl Canvas {
         text.set_monospace(true);
         text.set_cursor_visible(false);
         text.set_wrap_mode(gtk::WrapMode::WordChar);
-        styles.style(&text, "bg", "text_dim");
+        // The buffer font tag supplies the zoom size. Keep selection colors in the theme.
         let buffer = text.buffer().unwrap();
-        let patch = &self.patches[i];
-        buffer.set_text(&patch.content);
+        let (content, first_char, first_line) = if mode == DiffMode::Preview {
+            (
+                &patch.content[patch.preview.bytes.clone()],
+                patch.preview.first_char,
+                patch.preview.first_line,
+            )
+        } else {
+            (patch.content.as_str(), 0, 0)
+        };
+        buffer.set_text(content);
         let table = buffer.tag_table().unwrap();
         let font_tag = gtk::TextTag::new(Some("font"));
         font_tag.set_font_desc(Some(&styles.font));
@@ -564,7 +677,13 @@ impl Canvas {
         buffer.apply_tag(&font_tag, &buffer.start_iter(), &buffer.end_iter());
         Self::style_patch_tags(&text);
         text.connect_style_updated(Self::style_patch_tags);
+        let last_char = first_char + buffer.char_count();
         for &(kind, start, end) in &patch.ranges {
+            let start = start.max(first_char) - first_char;
+            let end = end.min(last_char) - first_char;
+            if start >= end {
+                continue;
+            }
             buffer.apply_tag_by_name(
                 kind,
                 &buffer.iter_at_offset(start),
@@ -578,7 +697,7 @@ impl Canvas {
                 &buffer.iter_at_offset(h.end),
             );
         }
-        let (w, h) = patch_size(&text, &patch.content, &styles.font);
+        let (w, h) = patch_size(&text, content, &styles.font);
         text.set_size_request(round(540.0 * z).max(w + 24), h);
         let weak = Rc::downgrade(self);
         buffer.connect_mark_set(move |buf, _, _| {
@@ -596,8 +715,8 @@ impl Canvas {
                 c.selection.replace(Some(Selection {
                     path,
                     text: buf.text(&start, &end, true).unwrap_or_default().into(),
-                    first: start.line() + 1,
-                    last: end.line() + i32::from(end.line_offset() != 0),
+                    first: first_line + start.line() + 1,
+                    last: first_line + end.line() + i32::from(end.line_offset() != 0),
                 }));
             }
         });

@@ -1,6 +1,6 @@
 # Code Flow
 
-Code Flow is a native Rust and GTK 3 desktop app for reviewing Git branches and pull requests on macOS and Linux. Open a review to see its overview, then choose **Open diff map** to explore the patches. The source-evidence flow viewer is available separately.
+Code Flow is a native Rust and GTK 3 desktop app for reviewing Git branches and pull requests on Windows, macOS and Linux. Open a review to see its overview, then choose **Open diff map** to explore the patches. The source-evidence flow viewer is available separately.
 
 ## Run
 
@@ -8,10 +8,10 @@ Install a current stable Rust toolchain, Git, and the GitHub CLI. The default re
 
 ```sh
 # macOS with Homebrew
-brew install gtk+3 pkg-config gh
+brew install gtk+3 pkg-config gh node
 
 # Debian / Ubuntu / Pop!_OS
-sudo apt install build-essential pkg-config libgtk-3-dev git gh
+sudo apt install build-essential pkg-config libgtk-3-dev git gh nodejs
 
 # One-time setup for a new review checkout
 gh auth login
@@ -30,11 +30,31 @@ open "$HOME/Applications/Code Flow.app"
 
 On Linux, run `./install-linux.sh` and choose **Code Flow** in the application menu. The installer adds `code-flow` to `~/.local/bin` and installs a desktop entry and icon. Both installers copy a release binary and capture the installing shell’s command search path and Pi settings directory. Install Zed’s `zed` command for source links and sign in to `pi` to use Ask Pi.
 
+### Windows (x64)
+
+Install Git for Windows, the GitHub CLI, Node.js, Rust via rustup, and MSYS2. In the MSYS2 terminal install the native GTK runtime and compiler:
+
+```sh
+pacman -S --needed mingw-w64-ucrt-x86_64-gtk3 mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
+```
+
+In PowerShell select the Windows GNU toolchain, set up the separate review clone if needed, and build the app. Pass the UCRT64 directory of your MSYS2 installation. With Scoop, the following commands locate it automatically.
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+if (!(Test-Path (Join-Path $HOME 'plancraft-review'))) {
+    gh repo clone plancraft/plancraft (Join-Path $HOME 'plancraft-review') -- --filter=blob:none
+}
+.\install-windows.ps1 -GtkPrefix (Join-Path (scoop prefix msys2) 'ucrt64')
+```
+
+Open **Code Flow** from Start. The shortcut uses the installed GTK runtime and the command path and Pi settings from the build shell. The native executable lives in `%LOCALAPPDATA%\Programs\Code Flow`. For headless use from PowerShell, put the UCRT64 `bin` directory on the shell's PATH and invoke the executable with `--pr-flows PR_NUMBER`.
+
 Use **Light mode** in the upper-right corner of either window to switch the appearance. Dark is the default. The review map and source-evidence viewer share the saved preference.
 
 ## Review map
 
-- Type part of a branch name, select a recent review, or enter a PR number. **↻** fetches branches. Branches without a PR have an editable comparison base.
+- Type part of a branch name, select a recent review, or enter a PR number. **Refresh** fetches branches on the overview. Inside a diff map or flow it reloads the open comparison and shows new changes in the current layout. An unchanged comparison keeps your place. Branches without a PR have an editable comparison base.
 - Pan with two-finger scrolling or the middle mouse button. A drag updates the horizontal and vertical scroll offsets together on the GTK frame clock. Card layout and text buffers stay in place during panning.
 - Use Ctrl/Cmd + scroll or pinch to zoom around the pointer or gesture center. The zoom controls use the middle of the viewport. **Fit all** shows the board at a reduced scale. Double-click diff text to select a word. Hold **Ctrl** and double-click a file title or its diff to center the card at a minimum of 100%.
 - Left and Right move one populated column at a time and keep your place vertically. Up and Down step through files in the current column. The same arrows select the same files after zooming or panning. Shift + arrow glides by 40% of the viewport while keeping the selected file. Repeated presses adjust the destination during the glide. The app honors the desktop’s reduced-motion setting. **V** or the **Viewed** checkbox marks the file and selects the next unviewed file below it in that column. Selection stays on the file when you unmark it or reach the last unviewed file. Markers survive unrelated commits and expire when the file changes.
@@ -43,6 +63,37 @@ Use **Light mode** in the upper-right corner of either window to switch the appe
 - Ctrl/Cmd + B toggles the sidebar. Press **?** for shortcuts. Code Flow remembers sidebar visibility and recently opened reviews.
 
 The review build checks for local changes and in-progress Git operations before switching the dedicated clone. For PRs it fetches the head and base, computes their merge base and reads each patch from those commits. The GTK window reports the current build step and supports cancellation.
+
+### Review a PR by flow
+
+Enter the PR number and choose **Review by flow**. With **Use Pi** selected (the default), Code Flow uses your Pi provider, model and thinking level to trace the pinned comparison in the review clone. Pi receives the changed-file list and patch excerpts and can read the checkout. A bundled adaptation of the Plancraft Flowgen authoring instructions asks it to follow triggers, decisions and outcomes. Code Flow places each patch once, links shared files under **Related diffs**, and lists uncovered paths in **Unassigned changes**. The author credit records the answering model. Reopening the same comparison reuses the local result; refreshing after a new push authors the new comparison. To export this version, run `code-flow --pi-pr-flows PR_NUMBER`.
+
+Read an authored flow from the top left. Steps advance to the right and called methods sit below their caller. **↓ From 4** at a method identifies step 4 as its caller and gives the condition or data passed. **↑ To 4** describes the result. Turn on **Show all connections** to trace the full call and return paths. **Next →** advances the top-level review order. Each step previews the implementation diff around its first edit. Supporting changes start collapsed underneath it. **Expand diff** opens the full patch in place, and searching for a hidden change reveals the matching line. **Related diffs** jumps to files shared with another step.
+
+Clear **Use Pi** for the deterministic rules view. Steps from a tracked Flowgen definition can carry its call hierarchy. Plain rules appear in horizontal review order. Both views support the same diff navigation and Viewed state. **Back to folders** switches layouts.
+
+To generate the deterministic rules JSON from a terminal or CI, use the configured separate review clone and GitHub CLI credentials:
+
+```sh
+code-flow --pr-flows 28118 > review.json
+```
+
+From a source checkout on either platform, the equivalent command is `cargo run --quiet --locked -- --pr-flows 28118`. For a default macOS app installation, invoke `"$HOME/Applications/Code Flow.app/Contents/MacOS/code-flow" --pr-flows 28118`.
+
+Each rules run uses the PR head and merge base. Identical revisions, generator version and repository configuration produce the same output. A new push gets a new comparison when you reopen the PR. Git supplies the actual patches. No model or per-PR authoring is required.
+
+Flowgen applies repository rules first, existing tracked Flowgen definitions second, and its bundled Plancraft e-invoicing rules third. Remaining changed JS/TS modules group by relative imports and sibling specs. Isolated files group by repository area. These inferred groups describe relationships visible in source. Step names identify responsibilities; they do not establish runtime order or a PR author's intent.
+
+To teach Flowgen a stable business flow once, commit `.flowgen/review-rules.json` in the reviewed repository. List flows and steps in review order. Path patterns are relative to the Git root. `*` matches within one path segment and `**` can span directories. The first matching step owns the file. Deleted files match their old path, and renamed files can match either path. Every file receives one primary step.
+
+```json
+[{"title":"Publish a document","steps":[
+  {"purpose":"Receive the publish request","paths":["apps/**/publishEndpoint.*"]},
+  {"purpose":"Persist the published document","paths":["packages/**/publishing/**"]}
+]}]
+```
+
+Flowgen also reads committed `*.flow.json` under `flows/`, `.flowgen/`, and `.cursor/skills/flowgen/output/` at the reviewed head. It matches step files and optional `review.files` and uses the step's review purpose, displayed anchor text, or symbol. Local untracked diagram outputs are excluded so two reviewers see the same comparison.
 
 ## Ask Pi and local state
 

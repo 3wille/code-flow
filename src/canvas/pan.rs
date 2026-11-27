@@ -150,6 +150,9 @@ impl Canvas {
             if let Ok(range) = widget.downcast::<gtk::Range>() {
                 range.connect_change_value(glib::clone!(@weak self as c => @default-return glib::Propagation::Proceed, move |_,_,_| {
                     c.cancel_key_pan();
+                    if c.zoom_in_flight() {
+                        c.cancel_zoom();
+                    }
                     glib::Propagation::Proceed
                 }));
             }

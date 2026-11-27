@@ -1,0 +1,336 @@
+use super::Canvas;
+use gtk::prelude::*;
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+pub(super) fn legend() -> gtk::Box {
+    let key = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    for (label, tip) in [
+        ("Call", "The caller invokes the method at the arrowhead."),
+        ("Return", "The called method sends a result or error back to the caller."),
+        ("Selected file", "The outlined file is the current selection."),
+    ] {
+        let entry = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let sample = gtk::DrawingArea::new();
+        sample.set_size_request(24, 16);
+        sample.set_valign(gtk::Align::Center);
+        sample.connect_draw(move |widget, ctx| {
+            let returning = label == "Return";
+            let color = crate::theme::color(widget, if returning { "muted" } else { "accent" });
+            ctx.set_source_rgba(color.red(), color.green(), color.blue(), 1.0);
+            ctx.set_line_width(2.0);
+            if label == "Selected file" {
+                ctx.rectangle(4.0, 3.0, 16.0, 10.0);
+                let _ = ctx.stroke();
+            } else {
+                if returning {
+                    ctx.translate(24.0, 0.0);
+                    ctx.scale(-1.0, 1.0);
+                    ctx.set_dash(&[4.0, 3.0], 0.0);
+                }
+                ctx.move_to(1.0, 8.0);
+                ctx.line_to(18.0, 8.0);
+                let _ = ctx.stroke();
+                ctx.move_to(16.0, 4.0);
+                ctx.line_to(23.0, 8.0);
+                ctx.line_to(16.0, 12.0);
+                ctx.close_path();
+                let _ = ctx.fill();
+            }
+            glib::Propagation::Proceed
+        });
+        entry.pack_start(&sample, false, false, 0);
+        entry.pack_start(&gtk::Label::new(Some(label)), false, false, 0);
+        entry.set_tooltip_text(Some(tip));
+        key.pack_start(&entry, false, false, 0);
+    }
+    key.show_all();
+    key.set_no_show_all(true);
+    key
+}
+
+#[derive(Deserialize)]
+struct Bundle {
+    format: String,
+    merge: String,
+    head: String,
+    flows: Vec<Flow>,
+    author: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct Flow {
+    title: String,
+    steps: Vec<Step>,
+}
+
+#[derive(Deserialize)]
+struct Step {
+    purpose: String,
+    sequence: Option<usize>,
+    depth: Option<usize>,
+    parent: Option<usize>,
+    call_label: Option<String>,
+    return_label: Option<String>,
+    files: Vec<String>,
+    #[serde(default)]
+    references: Vec<String>,
+}
+
+fn flow_grid(steps: &[Step]) -> Result<Vec<(usize, usize)>, String> {
+    if steps
+        .iter()
+        .all(|s| s.depth.is_none() && s.sequence.is_none() && s.parent.is_none())
+    {
+        // Previous authored reviews and generic rules carry only their review order.
+        return Ok((0..steps.len()).map(|index| (index, 0)).collect());
+    }
+    let mut occupied = HashSet::new();
+    let mut cells = Vec::with_capacity(steps.len());
+    for step in steps {
+        let cell = step
+            .sequence
+            .zip(step.depth)
+            .ok_or("Missing sequence or depth in review step")?;
+        match (cell.1, step.parent) {
+            (0, None) => (),
+            (d, Some(p))
+                if d.checked_sub(1).is_some_and(|expected| {
+                    steps
+                        .get(p)
+                        .is_some_and(|caller| caller.depth == Some(expected))
+                }) =>
+            {
+                ()
+            }
+            _ => return Err(format!("Invalid caller for review step '{}'", step.purpose)),
+        }
+        if !occupied.insert(cell) {
+            return Err(format!(
+                "Multiple review steps at sequence {}, depth {}",
+                cell.0, cell.1
+            ));
+        }
+        cells.push(cell);
+    }
+    Ok(cells)
+}
+
+pub(super) struct ReviewFlow {
+    pub titles: Vec<String>,
+    pub grid: Vec<Vec<(usize, usize)>>,
+    pub parents: Vec<Vec<Option<usize>>>,
+    pub call_labels: Vec<Vec<Option<String>>>,
+    pub return_labels: Vec<Vec<Option<String>>>,
+    pub author: Option<String>,
+    pub links: Vec<Vec<(String, String)>>,
+    pub steps: Vec<Vec<String>>,
+    // Indexed by the original diff card, including cards hidden by filters.
+    pub positions: Vec<(usize, usize, usize)>,
+}
+
+impl ReviewFlow {
+    pub fn parse(
+        bytes: &[u8],
+        merge: &str,
+        head: &str,
+        paths: &HashMap<String, usize>,
+    ) -> Result<Self, String> {
+        let bundle: Bundle = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        if bundle.format != "flowgen-pr-review-v1" {
+            return Err("Expected a Flowgen PR review export".into());
+        }
+        if bundle.head != head || bundle.merge != merge {
+            return Err("This flow was generated for a different PR comparison".into());
+        }
+        let mut positions = vec![None; paths.len()];
+        let mut titles = Vec::new();
+        let mut grid = Vec::new();
+        let mut parents = Vec::new();
+        let mut call_labels = Vec::new();
+        let mut return_labels = Vec::new();
+        let mut links = Vec::new();
+        let mut steps = Vec::new();
+        for (column, flow) in bundle.flows.into_iter().enumerate() {
+            if flow.title.trim().is_empty() || flow.steps.is_empty() {
+                return Err("Missing flow title or steps".into());
+            }
+            titles.push(flow.title);
+            grid.push(flow_grid(&flow.steps)?);
+            parents.push(flow.steps.iter().map(|s| s.parent).collect());
+            let mut labels = Vec::new();
+            let mut calls = Vec::new();
+            let mut returns = Vec::new();
+            let mut related = Vec::new();
+            for (row, step) in flow.steps.into_iter().enumerate() {
+                if step.purpose.trim().is_empty() || step.files.is_empty() {
+                    return Err("Missing step purpose or files".into());
+                }
+                for path in step.references {
+                    if !paths.contains_key(&path) {
+                        return Err(format!("Unknown reference: {path}"));
+                    }
+                    related.push((step.purpose.clone(), path));
+                }
+                labels.push(step.purpose);
+                calls.push(step.call_label);
+                returns.push(step.return_label);
+                for (order, path) in step.files.into_iter().enumerate() {
+                    let index = *paths
+                        .get(&path)
+                        .ok_or_else(|| format!("Unknown changed file: {path}"))?;
+                    if positions[index].replace((column, row, order)).is_some() {
+                        return Err(format!("Repeated changed file: {path}"));
+                    }
+                }
+            }
+            steps.push(labels);
+            call_labels.push(calls);
+            return_labels.push(returns);
+            links.push(related);
+        }
+        let positions = positions
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or("Flow omits changed files")?;
+        if titles.is_empty() {
+            return Err("No flows in export".into());
+        }
+        Ok(Self {
+            author: bundle.author.map(|r| {
+                format!(
+                    "Generated by Pi · {} · {} · {}",
+                    r["model"].as_str().unwrap_or("unknown model"),
+                    r["effort"].as_str().unwrap_or("default effort"),
+                    head.chars().take(10).collect::<String>()
+                )
+            }),
+            links,
+            titles,
+            grid,
+            parents,
+            call_labels,
+            return_labels,
+            steps,
+            positions,
+        })
+    }
+}
+
+impl Canvas {
+    pub(super) fn toggle_review_flow(
+        self: &Rc<Self>,
+        button: &gtk::Button,
+        merge: &str,
+        head: &str,
+    ) {
+        if self.flow.borrow().is_some() {
+            self.flow.take();
+            button.set_label("Import flow JSON");
+            self.clear_selection();
+            self.active.set(None);
+            self.render();
+            self.pan_to((0.0, 0.0));
+            return;
+        }
+        let parent = self
+            .widget
+            .toplevel()
+            .and_then(|w| w.downcast::<gtk::Window>().ok());
+        let chooser = gtk::FileChooserDialog::with_buttons(
+            Some("Open Flowgen PR review"),
+            parent.as_ref(),
+            gtk::FileChooserAction::Open,
+            &[
+                ("Cancel", gtk::ResponseType::Cancel),
+                ("Open", gtk::ResponseType::Ok),
+            ],
+        );
+        let path = (chooser.run() == gtk::ResponseType::Ok)
+            .then(|| chooser.filename())
+            .flatten();
+        chooser.close();
+        if let Some(path) = path {
+            match std::fs::read(path)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| ReviewFlow::parse(&bytes, merge, head, &self.paths))
+            {
+                Ok(flow) => {
+                    self.flow.replace(Some(flow));
+                    button.set_label("Back to folders");
+                    self.clear_selection();
+                    self.active.set(None);
+                    self.render();
+                    self.pan_to((0.0, 0.0));
+                }
+                Err(message) => {
+                    let dialog = gtk::MessageDialog::new(
+                        parent.as_ref(),
+                        gtk::DialogFlags::MODAL,
+                        gtk::MessageType::Error,
+                        gtk::ButtonsType::Close,
+                        &message,
+                    );
+                    dialog.run();
+                    dialog.close();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn imports_source_coordinates_independent_of_step_array_order() {
+        let step = |sequence, depth, parent: Option<usize>| {
+            serde_json::from_value::<Step>(
+            json!({"purpose":"Trace method","files":["x"],"sequence":sequence,"depth":depth,"parent":parent})
+        ).unwrap()
+        };
+        assert_eq!(
+            flow_grid(&[step(4, 1, Some(1)), step(2, 0, None)]).unwrap(),
+            [(4, 1), (2, 0)]
+        );
+        assert!(flow_grid(&[step(0, 1, None)]).is_err());
+        assert!(flow_grid(&[step(0, 0, None), step(0, 0, None)]).is_err());
+        assert!(flow_grid(&[step(0, 0, None), step(1, 2, Some(0))]).is_err());
+        let legacy: Step =
+            serde_json::from_value(json!({"purpose":"Legacy","files":["x"]})).unwrap();
+        assert_eq!(flow_grid(&[legacy]).unwrap(), [(0, 0)]);
+    }
+    #[test]
+    fn import_associates_call_and_return_labels_with_the_child() {
+        let paths = HashMap::from([("main".into(), 0), ("helper".into(), 1)]);
+        let bundle = json!({"format":"flowgen-pr-review-v1","merge":"base","head":"tip",
+            "flows":[{"title":"Connect","steps":[
+                {"purpose":"main","files":["main"],"sequence":0,"depth":0},
+                {"purpose":"helper","files":["helper"],"sequence":0,"depth":1,"parent":0,
+                 "call_label":"matching VAT","return_label":"account ID"}
+            ]}]});
+        let flow = ReviewFlow::parse(bundle.to_string().as_bytes(), "base", "tip", &paths).unwrap();
+        assert_eq!(flow.call_labels[0], [None, Some("matching VAT".into())]);
+        assert_eq!(flow.return_labels[0], [None, Some("account ID".into())]);
+    }
+    #[test]
+    fn validates_snapshot_coverage_and_authored_order() {
+        let paths = HashMap::from([("deleted".into(), 0), ("added".into(), 1)]);
+        let parse = |head, files| {
+            let b = json!({"format":"flowgen-pr-review-v1","merge":"base","head":head,
+                "flows":[{"title":"Switch accounts","steps":[{"purpose":"Replace lookup","files":files}]}]});
+            ReviewFlow::parse(b.to_string().as_bytes(), "base", "tip", &paths)
+        };
+        assert_eq!(
+            parse("tip", vec!["added", "deleted"]).unwrap().positions,
+            [(0, 0, 1), (0, 0, 0)]
+        );
+        for files in [vec!["added"], vec!["added", "added"], vec!["unknown"]] {
+            assert!(parse("tip", files).is_err());
+        }
+        assert!(parse("old", vec!["added", "deleted"]).is_err());
+    }
+}

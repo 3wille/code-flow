@@ -29,7 +29,8 @@ pub struct App {
     window: gtk::Window,
     root: PathBuf,
     state_dir: PathBuf,
-    bar: gtk::Box,
+    refresh_button: gtk::Button,
+    refreshing: Cell<bool>,
     mode: gtk::ComboBoxText,
     selector: gtk::Stack,
     branch: gtk::Entry,
@@ -42,6 +43,8 @@ pub struct App {
     status: gtk::Label,
     actions: gtk::Box,
     diff: gtk::Button,
+    flows: gtk::Button,
+    use_pi: gtk::CheckButton,
     github: gtk::LinkButton,
     views: gtk::Stack,
     overview: gtk::Box,
@@ -93,9 +96,10 @@ impl App {
         selector.add_named(&pr, "pr");
         bar.pack_start(&mode, false, false, 0);
         bar.pack_start(&selector, true, true, 0);
-        let home = button("⌂");
+        let home = button("Home");
         home.set_tooltip_text(Some("Back to recent reviews"));
-        let refresh = button("↻");
+        let refresh = button("Refresh");
+        refresh.set_tooltip_text(Some("Fetch branches from the remote"));
         let toggle = button("Sidebar");
         let shortcuts = button("?");
         for item in [&home, &refresh, &toggle, &shortcuts] {
@@ -111,9 +115,15 @@ impl App {
         let actions = hbox(12);
         let diff = button("Open diff map");
         crate::theme::style(&diff, "primary");
+        let flows = button("Review by flow");
+        let use_pi = gtk::CheckButton::with_label("Use Pi");
+        use_pi.set_active(true);
+        use_pi.set_tooltip_text(Some("Author flows with your configured Pi model. Clear for deterministic rules."));
         let github =
             gtk::LinkButton::with_label("https://github.com/plancraft/plancraft", "View on GitHub");
         actions.pack_start(&diff, false, false, 0);
+        actions.pack_start(&flows, false, false, 0);
+        actions.pack_start(&use_pi, false, false, 0);
         actions.pack_start(&github, false, false, 0);
         actions.set_no_show_all(true);
         outer.pack_start(&actions, false, false, 0);
@@ -133,7 +143,8 @@ impl App {
             window,
             root,
             state_dir,
-            bar,
+            refresh_button: refresh.clone(),
+            refreshing: Cell::new(false),
             mode,
             selector,
             branch,
@@ -146,6 +157,8 @@ impl App {
             status,
             actions,
             diff,
+            flows,
+            use_pi,
             github,
             views,
             overview,
@@ -250,8 +263,10 @@ impl App {
             .connect_activate(clone!(@weak app => move |_| app.load()));
         self.home
             .connect_clicked(clone!(@weak app => move |_| app.reset()));
+        self.flows
+            .connect_clicked(clone!(@weak app => move |_| app.build(true)));
         self.diff.connect_clicked(clone!(@weak app => move |_| {
-            if app.map_visible() { app.show_overview(); } else { app.build(); }
+            if app.map_visible() { app.show_overview(); } else { app.build(false); }
         }));
         self.progress.button.connect_clicked(clone!(@weak app => move |_| {
             if app.cancel.borrow().is_some() { app.cancel_build(); } else { app.show_overview(); }
@@ -383,11 +398,19 @@ impl App {
 
     fn sync_busy(&self) {
         let busy = self.working.get() || self.chatting.get() || self.cancel.borrow().is_some();
-        self.bar.set_sensitive(!busy);
+        self.mode.set_sensitive(!busy);
+        self.selector.set_sensitive(!busy);
+        self.home.set_sensitive(!busy);
+        self.refresh_button
+            .set_sensitive(!busy && !self.refreshing.get());
         self.actions.set_sensitive(!busy);
+        self.diff
+            .set_sensitive(!self.refreshing.get() || self.map_visible());
+        self.flows.set_sensitive(!self.refreshing.get());
         if let Some(side) = self.sidebar.get() {
-            side.chat
-                .set_sensitive(!self.working.get() && self.cancel.borrow().is_none());
+            side.chat.set_sensitive(
+                !self.working.get() && !self.refreshing.get() && self.cancel.borrow().is_none(),
+            );
         }
     }
 
@@ -422,17 +445,129 @@ impl App {
     }
 
     fn refresh(self: &Rc<Self>, fetch: bool) {
+        if self.refreshing.replace(true) {
+            return;
+        }
+        self.refresh_button
+            .set_label(if fetch { "Refreshing…" } else { "Loading…" });
+        self.sync_busy();
+        if fetch && self.map_visible() {
+            if let Some(board) = self.board.borrow().clone() {
+                self.refresh_map(board);
+                return;
+            }
+        }
         let root = self.root.clone();
-        self.task(
-            true,
-            move || backend::branches(&root, fetch),
-            |app, (branches, base)| {
-                app.options.replace(branches);
-                app.base.set_text(&base);
-                app.status
-                    .set_text("Select a branch to load its PR overview.");
-            },
-        );
+        let weak = Rc::downgrade(self);
+        let work = gio::spawn_blocking(move || backend::branches(&root, fetch));
+        glib::MainContext::default().spawn_local(async move {
+            let result = work
+                .await
+                .unwrap_or_else(|_| Err("Branch refresh stopped unexpectedly.".into()));
+            let Some(app) = weak.upgrade().filter(|app| !app.closed.get()) else {
+                return;
+            };
+            app.refreshing.set(false);
+            app.refresh_button.set_label("Refresh");
+            app.sync_busy();
+            match result {
+                Ok((branches, base)) => {
+                    app.options.replace(branches);
+                    if app.base.text().is_empty() {
+                        app.base.set_text(&base);
+                    }
+                    if app.status.text() == "Loading branches…" {
+                        app.status
+                            .set_text("Select a branch or PR to load its overview.");
+                    }
+                }
+                Err(e) => app.error(format!("Could not refresh branches: {e}")),
+            }
+        });
+    }
+
+    fn refresh_map(self: &Rc<Self>, board: Rc<Canvas>) {
+        let (branch, pr) = self
+            .selection
+            .borrow()
+            .clone()
+            .expect("map has a comparison");
+        let root = self.root.clone();
+        let base = self.base.text().to_string();
+        let by_flow = board.shows_flow();
+        let authored = board.is_authored();
+        let heading = if by_flow { "Flow" } else { "Diff map" };
+        self.status.set_text(&format!("Refreshing {heading}…"));
+        let weak = Rc::downgrade(self);
+        let work = gio::spawn_blocking(move || -> backend::Result<_> {
+            let metadata = if let Some(number) = pr.as_ref().and_then(|p| p["number"].as_u64()) {
+                backend::overview(&root, "", Some(&number.to_string()))?
+            } else {
+                backend::branches(&root, true)?;
+                None
+            };
+            let review = backend::build(
+                &root,
+                &branch,
+                &base,
+                metadata.as_ref(),
+                &AtomicBool::new(false),
+                |_, _, _| {},
+            )?;
+            let bundle = if by_flow && authored && !review.files.is_empty() {
+                Some(backend::authored::generate(&root, &review, &AtomicBool::new(false))?)
+            } else if by_flow && !review.files.is_empty() {
+                Some(backend::generate_flows(
+                    &root,
+                    &review.merge,
+                    &review.head,
+                    None,
+                )?)
+            } else {
+                None
+            };
+            Ok((branch, metadata, review, bundle))
+        });
+        glib::MainContext::default().spawn_local(async move {
+            let result = work
+                .await
+                .unwrap_or_else(|_| Err("Refresh stopped unexpectedly.".into()));
+            let Some(app) = weak.upgrade().filter(|app| !app.closed.get()) else {
+                return;
+            };
+            app.refreshing.set(false);
+            app.refresh_button.set_label("Refresh");
+            app.sync_busy();
+            if !app.map_visible()
+                || !app
+                    .board
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|current| Rc::ptr_eq(current, &board))
+            {
+                return;
+            }
+            match result {
+                Ok((branch, metadata, review, bundle)) => {
+                    app.selection.replace(Some((branch, metadata)));
+                    if *app.head.borrow() == review.head && board.merge == review.merge {
+                        app.status.set_text(&format!(
+                            "{heading} up to date · {} files · {}",
+                            review.files.len(),
+                            short(&review.head)
+                        ));
+                        return;
+                    }
+                    app.discard_map();
+                    app.cancel.replace(Some(Arc::new(AtomicBool::new(false))));
+                    app.sync_busy();
+                    app.progress.start();
+                    app.views.set_visible_child_name("loading");
+                    app.draw_map(review, bundle.as_deref());
+                }
+                Err(e) => app.error(format!("Could not refresh {heading}: {e}")),
+            }
+        });
     }
 
     fn filter_branches(&self) {
@@ -567,6 +702,8 @@ impl App {
             self.side().load_conversations();
         }
         self.views.set_visible_child_name("overview");
+        self.refresh_button
+            .set_tooltip_text(Some("Fetch branches from the remote"));
         self.diff.set_label("Open diff map");
         self.home.show();
         clear(&self.overview);
@@ -689,6 +826,8 @@ impl App {
             .set_text("Overview · Details and discussion on GitHub.");
         self.actions.show();
         self.diff.show();
+        self.flows.set_visible(metadata.is_some());
+        self.use_pi.set_visible(metadata.is_some());
         self.github.set_visible(metadata.is_some());
         self.overview.show_all();
     }
@@ -724,7 +863,7 @@ impl App {
         self.file_list.show_all();
     }
 
-    fn build(self: &Rc<Self>) {
+    fn build(self: &Rc<Self>, by_flow: bool) {
         if self.cancel.borrow().is_some() || self.chatting.get() {
             return;
         }
@@ -740,14 +879,32 @@ impl App {
         self.status.set_text("Building diff map…");
         let root = self.root.clone();
         let base = self.base.text().trim().to_owned();
+        let authored = by_flow && self.use_pi.is_active();
         enum Event {
             Step(usize, String, f64),
-            Done(backend::Result<backend::Review>),
+            Done(backend::Result<(backend::Review, Option<Vec<u8>>)>),
         }
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             let result = backend::build(&root, &branch, &base, pr.as_ref(), &cancel, |i, s, f| {
                 let _ = tx.send(Event::Step(i, s.to_owned(), f));
+            });
+            let result = result.and_then(|review| {
+                let bundle = if authored && !review.files.is_empty() {
+                    let _ = tx.send(Event::Step(2, "Loading or authoring flows with Pi…".into(), 0.));
+                    Some(backend::authored::generate(&root, &review, &cancel)?)
+                } else if by_flow && !review.files.is_empty() {
+                    let _ = tx.send(Event::Step(2, "Generating architectural flows…".into(), 0.));
+                    Some(backend::generate_flows(
+                        &root,
+                        &review.merge,
+                        &review.head,
+                        Some(&cancel),
+                    )?)
+                } else {
+                    None
+                };
+                Ok((review, bundle))
             });
             let _ = tx.send(Event::Done(result));
         });
@@ -763,7 +920,7 @@ impl App {
                         Ok(Event::Done(res)) => {
                             if let Some((i,s,f)) = pending { app.progress.update(i,&s,f); }
                             if app.cancelled() { app.build_failed("Review build cancelled.".into()); }
-                            else { match res { Ok(review) => app.draw_map(review), Err(e) => app.build_failed(e) } }
+                            else { match res { Ok((review, bundle)) => app.draw_map(review, bundle.as_deref()), Err(e) => app.build_failed(e) } }
                             return ControlFlow::Break;
                         }
                         Err(mpsc::TryRecvError::Empty) => break,
@@ -804,7 +961,7 @@ impl App {
         self.error(format!("Diff map not built: {message}"));
         self.sync_busy();
     }
-    fn draw_map(self: &Rc<Self>, review: backend::Review) {
+    fn draw_map(self: &Rc<Self>, review: backend::Review, bundle: Option<&[u8]>) {
         let app = self;
         let open = Rc::new(clone!(@weak app => move |path: &str| {
             let root = app.root.clone();
@@ -812,7 +969,14 @@ impl App {
             app.task(false, move || backend::open_in_zed(&root,&path,None,None), |_,_| {});
         }));
         let count = review.files.len();
-        let board = match Canvas::new(review.files, &review.scope, &review.head, Some(open)) {
+        let board = match Canvas::new(
+            review.files,
+            &review.scope,
+            &review.merge,
+            &review.head,
+            bundle,
+            Some(open),
+        ) {
             Ok(board) => board,
             Err(e) => {
                 self.build_failed(e);
@@ -834,7 +998,10 @@ impl App {
                 app.head.replace(review.head.clone());
                 app.views.set_visible_child_name("map");
                 app.refresh_files();
+                app.refresh_button.set_tooltip_text(Some("Reload this comparison from Git"));
                 app.diff.set_label("Back to overview");
+                app.flows.hide();
+                app.use_pi.hide();
                 let msg = format!("{count} files · {} → {} · Diff map", short(&review.merge), short(&review.head));
                 eprintln!("{msg}");
                 app.status.set_text(&msg);

@@ -40,7 +40,7 @@ def environment(home, number, title):
     return env
 
 
-def prepare(home):
+def prepare(home, *, trace=False):
     env = environment(home, 42, TITLE)
 
     def git(*args, cwd=home):
@@ -68,6 +68,15 @@ def prepare(home):
     write("web", 'export function Review() {\n  return <button>Publish</button>;\n}\n')
     write("shared", 'export const format = (name: string) => name.trim();\n')
     write("worker", 'export const publish = () => true;\n')
+    if trace:
+        write("web", 'export function prepareReview(document) {\n  return prepareModel(document);\n}\n')
+        write("model", 'export function prepareModel(document) {\n  return format(document.name);\n}\n')
+        write("shared", 'export function format(name) {\n  return name.trim();\n}\n')
+        versions = "\n".join(f"  {n}," for n in range(1, 61))
+        write("worker", 'export function publish(document) {\n'
+              '  return { ...document, published: true };\n}\n'
+              'export const supportedRevisions = [\n' + versions + '\n];\n'
+              'export const latestSupportedRevision = 60;\n')
     (source / PATHS["other"]).unlink()
     git("add", ".", cwd=source)
     git("commit", "-m", "Implement document publishing", cwd=source)

@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::{fs::DirBuilderExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -33,9 +34,11 @@ pub enum Event {
 fn dir(scope: &str) -> Result<PathBuf> {
     let digest = Sha256::digest(scope.as_bytes());
     let dir = state_dir().join("chats").join(format!("{digest:x}"));
-    fs::DirBuilder::new()
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder
         .recursive(true)
-        .mode(0o700)
         .create(&dir)
         .map_err(|e| e.to_string())?;
     Ok(dir)
@@ -92,8 +95,42 @@ fn settings() -> Result<Value> {
     }
 }
 
-fn command(settings: &Value, session: &Path) -> Command {
-    let mut command = Command::new("pi");
+#[cfg(not(windows))]
+fn pi_command() -> Command {
+    Command::new("pi")
+}
+
+#[cfg(windows)]
+fn pi_command() -> Command {
+    // Invoke npm's JS entry directly so multiline RPC arguments bypass cmd.exe.
+    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+        if dir.join("pi.exe").is_file() {
+            return Command::new(dir.join("pi.exe"));
+        }
+        if !dir.join("pi.cmd").is_file() {
+            continue;
+        }
+        for package in [
+            "@earendil-works/pi-coding-agent",
+            "@mariozechner/pi-coding-agent",
+        ] {
+            let folder = dir.join("node_modules").join(package);
+            if let Ok(bytes) = fs::read(folder.join("package.json")) {
+                if let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) {
+                    if let Some(bin) = manifest["bin"]["pi"].as_str().or(manifest["bin"].as_str()) {
+                        let mut node = Command::new("node");
+                        node.arg(folder.join(bin));
+                        return node;
+                    }
+                }
+            }
+        }
+    }
+    Command::new("pi")
+}
+
+fn command(settings: &Value, session: &Path, instructions: &str) -> Command {
+    let mut command = pi_command();
     let provider = str_field(settings, "defaultProvider");
     let model = str_field(settings, "defaultModel");
     if !provider.is_empty() && !model.is_empty() {
@@ -115,7 +152,6 @@ fn command(settings: &Value, session: &Path) -> Command {
             "--offline",
             "--no-approve",
             "--no-extensions",
-            "--no-mcp",
             "--no-skills",
             "--no-prompt-templates",
             "--no-context-files",
@@ -125,7 +161,7 @@ fn command(settings: &Value, session: &Path) -> Command {
             "--session",
         ])
         .arg(session)
-        .args(["--system-prompt", INSTRUCTIONS]);
+        .args(["--system-prompt", instructions]);
     command
 }
 
@@ -157,15 +193,21 @@ fn rpc(
     cancel: &AtomicBool,
     emit: &impl Fn(Event),
     reply: &mut Reply,
+    instructions: &str,
+    timeout: Duration,
 ) -> Result<()> {
     let Reply {
         text: answer,
         runtime,
     } = reply;
     let stderr = File::create(dir.join("rpc-stderr.log")).map_err(|e| e.to_string())?;
-    let mut child = command(&settings()?, &dir.join("session.jsonl"))
+    let mut cmd = command(&settings()?, &dir.join("session.jsonl"), instructions);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(windows)]
+    super::hide_console(&mut cmd);
+    let mut child = cmd
         .current_dir(&repo.root)
-        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(stderr)
@@ -190,13 +232,13 @@ fn rpc(
     });
     let result = (|| {
         send(&mut input, json!({"type":"get_state","id":"runtime"}))?;
-        let deadline = Instant::now() + Duration::from_secs(110);
+        let deadline = Instant::now() + timeout;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Stopped.".into());
             }
             if Instant::now() >= deadline {
-                return Err("Stopped after 110 seconds. Ask a smaller question or retry.".into());
+                return Err(format!("Pi timed out after {} seconds.", timeout.as_secs()));
             }
             let event = match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(e) => e,
@@ -267,6 +309,16 @@ fn rpc(
     drop(input);
     // Pi can have an active read/grep child. The group was created for this
     // request, so terminating it also closes any inherited stdout pipe.
+    #[cfg(windows)]
+    {
+        let mut terminate = Command::new("taskkill");
+        super::hide_console(&mut terminate);
+        let _ = terminate
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .output();
+        let _ = child.kill();
+    }
+    #[cfg(unix)]
     unsafe {
         libc::kill(-(child.id() as libc::pid_t), libc::SIGTERM);
     }
@@ -275,6 +327,7 @@ fn rpc(
         .flatten()
         .is_none()
     {
+        #[cfg(unix)]
         unsafe {
             libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
         }
@@ -283,6 +336,31 @@ fn rpc(
     drop(rx);
     let _ = reader.join();
     result
+}
+
+pub(super) fn author(
+    repo: &Clone<'_>,
+    context: &Value,
+    instructions: &str,
+    cancel: &AtomicBool,
+) -> Result<(String, Value)> {
+    let session = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let mut reply = Reply::default();
+    rpc(
+        repo,
+        session.path(),
+        context,
+        "Author the review flows for this comparison.",
+        cancel,
+        &|_| {},
+        &mut reply,
+        instructions,
+        Duration::from_secs(900),
+    )?;
+    if reply.runtime["source"] != "used" {
+        return Err("Pi returned no confirmed authoring model.".into());
+    }
+    Ok((reply.text, reply.runtime))
 }
 
 pub fn ask(
@@ -308,7 +386,17 @@ pub fn ask(
         append(&dir, "user", question, context, &Value::Null)?;
         emit(Event::User);
         let mut reply = Reply::default();
-        let result = rpc(&repo, &dir, context, question, cancel, &emit, &mut reply);
+        let result = rpc(
+            &repo,
+            &dir,
+            context,
+            question,
+            cancel,
+            &emit,
+            &mut reply,
+            INSTRUCTIONS,
+            Duration::from_secs(110),
+        );
         let Reply {
             text: mut answer,
             runtime,
@@ -335,14 +423,13 @@ mod tests {
     #[test]
     fn excludes_external_tools_and_rereads_configured_defaults() {
         let settings = json!({"defaultProvider":"test","defaultModel":"sample","defaultThinkingLevel":"low","modelThinkingLevels":{"test/sample":"high"}});
-        let cmd = command(&settings, Path::new("/tmp/session"));
+        let cmd = command(&settings, Path::new("/tmp/session"), INSTRUCTIONS);
         let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
         assert!(args.windows(2).any(|s| s == ["--thinking", "high"]));
         assert!(args
             .windows(2)
             .any(|s| s == ["--tools", "read,grep,find,ls"]));
         for flag in [
-            "--no-mcp",
             "--no-approve",
             "--no-context-files",
             "--no-extensions",
@@ -353,7 +440,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod rpc_tests {
     use super::*;
     use std::cell::RefCell;

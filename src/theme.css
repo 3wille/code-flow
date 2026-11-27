@@ -8,11 +8,15 @@ list, row { background-color: @cf_panel; color: @cf_text_dim; }
 row:hover { background-color: @cf_raised; }
 row:selected, row:selected label { background-color: @cf_accent_solid; color: @cf_on_accent; }
 selection, *:selected, text selection { background-color: @cf_accent_solid; color: @cf_on_accent; }
+textview text selection, textview text selection:backdrop { background-color: @cf_selection_bg; color: @cf_selection_fg; }
 scrolledwindow, viewport, .view, notebook, notebook > stack, notebook > stack > * { background-color: @cf_bg; }
 textview, textview text { background-color: @cf_bg; color: @cf_text; }
 scrollbar { background: transparent; }
 scrollbar slider { background-color: @cf_line; border-radius: 6px; min-width: 8px; min-height: 8px; }
 scrollbar slider:hover { background-color: @cf_line_strong; }
+.review-scroll > scrollbar.horizontal slider { min-width: 36px; min-height: 14px; }
+.review-scroll > scrollbar.vertical slider { min-width: 14px; min-height: 36px; }
+.review-scroll > scrollbar slider:active { background-color: @cf_accent; }
 paned > separator { background-color: @cf_line; min-width: 1px; }
 
 entry, button, combobox button { border-radius: 6px; min-height: 28px; }

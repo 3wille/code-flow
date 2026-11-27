@@ -2,6 +2,7 @@
 """Deterministic offline subprocess speaking Pi's line-delimited RPC protocol."""
 import json
 import sys
+from pathlib import Path
 
 
 def send(kind, **fields):
@@ -14,6 +15,28 @@ for raw in sys.stdin:
         send("response", id=request["id"], command="get_state", success=True,
              data=dict(model=dict(provider="fixture", id="review"), thinkingLevel="low"))
     elif request["type"] == "prompt":
+        if "Author the review flows" in request["message"]:
+            marker = Path.home() / "flowgen-called"
+            if marker.exists():
+                send("response", command="prompt", success=False, error="Repeated authoring")
+                continue
+            marker.touch()
+            snapshot = json.loads(request["message"].split("\n", 1)[1].split("\n\nQuestion:", 1)[0])
+            files = {Path(f["path"]).name: f["id"] for f in snapshot["files"]}
+            draft = {"flows": [{"title": "Publish a document", "steps": [
+                {"purpose": "prepareReview()", "depth": 0, "files": [files["Review.tsx"]]},
+                {"purpose": "prepareModel()", "depth": 1, "parent": 0, "call_label": "prepare document",
+                 "return_label": "prepared model", "files": [files["model.ts"]]},
+                {"purpose": "format()", "depth": 2, "parent": 1, "call_label": "document name",
+                 "return_label": "formatted name", "files": [files["format.ts"]]},
+                {"purpose": "publish()", "depth": 0, "files": [files["publish.ts"], files["model.spec.ts"]],
+                 "references": [files["format.ts"]]},
+            ]}]}
+            send("response", command="prompt", success=True)
+            send("message_update", assistantMessageEvent=dict(type="text_delta", delta=json.dumps(draft)))
+            send("message_end", message=dict(role="assistant", model="fixture-author", provider="fixture"))
+            send("agent_settled")
+            continue
         if "libs/dbtypes/src/document.ts" not in request["message"] or "What changed?" not in request["message"]:
             send("response", command="prompt", success=False, error="Missing selected file or question in review snapshot")
             continue

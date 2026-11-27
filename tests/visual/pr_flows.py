@@ -1,0 +1,302 @@
+"""Exercise automatic PR flow generation on the real GTK review map."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+from fixture import PATHS, TITLE, prepare
+from navigation import GLib, Atspi, box, children, click, find, midpoint, until
+from scenarios import exercise, MAIN, RESULTS, pixels, window_id, xdo
+
+
+def trace_cards(window):
+    """Return native GTK cards, including header-only supporting diffs."""
+    try:
+        board = find(window, "label", "Publish a document").get_parent()
+        cards = {}
+        for card in children(board):
+            if card.get_role_name() != "filler" or card.get_child_count() < 1:
+                continue
+            header = card.get_child_at_index(0)
+            title = header.get_child_at_index(0).get_child_at_index(0)
+            path = title.get_description()
+            assert path not in cards, f"Repeated diff: {path}"
+            body = next((w for w in children(card) if w.get_role_name() == "text"), None)
+            cards[path] = (box(card), body.get_text(0, -1) if body else "", card)
+        return cards
+    except (AttributeError, GLib.Error):
+        # GTK replaces the accessible tree while filtering or changing zoom.
+        return {}
+
+
+def check_trace_positions(window, visible_paths):
+    def collect():
+        cards = trace_cards(window)
+        if cards.keys() == visible_paths and all(b[0] > -100000 for b, _, _ in cards.values()):
+            return cards
+
+    cards = until("Diff cards missing after layout", collect)
+    bounds = {key: cards[path][0] for key, path in PATHS.items() if path in cards}
+    caller, helper, nested, outcome = (bounds[key] for key in ("web", "model", "shared", "worker"))
+    assert "return prepareModel(document);" in cards[PATHS["web"]][1]
+    assert abs(caller[1] - outcome[1]) <= 2, (caller, outcome)
+    assert outcome[0] > max(caller[2], helper[2]), (caller, helper, outcome)
+    assert caller[3] < helper[1] and helper[0] < caller[2], (caller, helper)
+    assert helper[3] < nested[1] and nested[0] < helper[2], (helper, nested)
+    return caller[2] - caller[0]
+
+
+def check_compact_diffs(window):
+    tail = "latestSupportedRevision"
+    primary = PATHS["worker"]
+    supporting = PATHS["spec"]
+
+    def file_card(path, predicate):
+        def probe():
+            item = trace_cards(window).get(path)
+            if item and predicate(item[1]):
+                return item
+        return until(f"Unexpected patch content for {path}", probe)
+
+    def toggle(path, label):
+        card = file_card(path, lambda _: True)[2]
+        click(*midpoint(find(card, "push button", label)))
+
+    bounds, preview, _ = file_card(primary, lambda body: "export function publish" in body)
+    assert tail not in preview and len(preview.splitlines()) <= 8, preview
+    file_card(supporting, lambda body: not body)
+    toggle(primary, "Expand diff")
+    expanded, _, _ = file_card(primary, lambda body: tail in body)
+    assert expanded[3] - expanded[1] > bounds[3] - bounds[1]
+    toggle(primary, "Collapse diff")
+    file_card(primary, lambda body: body and tail not in body)
+
+    toggle(supporting, "Expand diff")
+    file_card(supporting, lambda body: "publishes a document" in body)
+    toggle(supporting, "Collapse diff")
+    file_card(supporting, lambda body: not body)
+
+    xdo("key", "ctrl+f")
+    xdo("type", tail)
+    until("search omitted a collapsed patch line", lambda: find(window, "label", "1 / 1"))
+    _, full, card = file_card(primary, lambda body: tail in body)
+    body = next(w for w in children(card) if w.get_role_name() == "text")
+    def hit_visible():
+        glyph = body.get_character_extents(full.index(tail), Atspi.CoordType.SCREEN)
+        left, top, right, bottom = box(card.get_parent())
+        return left <= glyph.x < right and top <= glyph.y < bottom
+    until("search found the hidden line but did not scroll it into view", hit_visible)
+    xdo("key", "Escape")
+    file_card(primary, lambda body: body and tail not in body)
+
+
+def check_scrollbar_drag(window):
+    board = find(window, "label", "Publish a document").get_parent()
+    bars = [bar for bar in children(board.get_parent()) if bar.get_role_name() == "scroll bar"]
+    assert len(bars) == 2
+    marker = trace_cards(window)[PATHS["web"]][2]
+    for bar in bars:
+        left, top, right, bottom = box(bar)
+        horizontal = right - left > bottom - top
+        axis = 0 if horizontal else 1
+        # Exercise a persistent native thumb even on desktops that prefer overlay scrollbars.
+        assert (top >= box(board)[3] if horizontal else left >= box(board)[2])
+        start = (left + 12, (top + bottom) // 2) if horizontal else ((left + right) // 2, top + 12)
+        before = box(marker)[axis]
+        initial = bar.get_current_value()
+        assert initial == 0 and bar.get_maximum_value() > 0
+        xdo("mousemove", *start, "mousedown", 1, "sleep", 0.12)
+        try:
+            assert bar.get_current_value() == initial, "Pressed the trough instead of the thumb"
+            for distance in (13, 24):
+                x, y = start
+                previous = bar.get_current_value()
+                xdo("mousemove", x + (distance if horizontal else 0),
+                    y + (0 if horizontal else distance))
+                until("the held thumb did not follow the mouse", lambda: bar.get_current_value() > previous)
+                until("thumb moved without scrolling the diff",
+                      lambda: abs((before - box(marker)[axis]) - bar.get_current_value()) <= 2)
+            xdo("mousemove", *start)
+            until("thumb failed to drag back", lambda: bar.get_current_value() <= 1)
+        finally:
+            xdo("mouseup", 1)
+
+
+def check_drag_highlight(window, title):
+    board = find(window, "label", title).get_parent()
+    left, top, right, bottom = box(board)
+    for card in children(board):
+        if card.get_role_name() != "filler" or card.get_child_count() < 2:
+            continue
+        body = next((w for w in children(card) if w.get_role_name() == "text"), None)
+        if not body:
+            continue
+        content = body.get_text(0, -1)
+        for word in re.finditer(r"[A-Za-z]{5,}", content):
+            a = body.get_character_extents(word.start(), Atspi.CoordType.SCREEN)
+            b = body.get_character_extents(word.end()-1, Atspi.CoordType.SCREEN)
+            x, y, end = a.x+1, a.y+a.height//2, b.x+b.width-1
+            if left < x < end < right and top < y < bottom:
+                xdo("mousemove", x, y, "mousedown", 1, "mousemove", end, y, "mouseup", 1)
+                until("drag did not select diff text", lambda: body.get_n_selections())
+                def highlighted():
+                    region = pixels(MAIN).crop((x, a.y, end, a.y+a.height))
+                    return sum(n for n, rgb in region.getcolors(region.width*region.height)
+                               if rgb == (88, 166, 255)) >= region.width
+                until("selected characters have no visible dark-mode highlight", highlighted)
+                return
+    raise AssertionError("No visible diff text to drag across")
+
+
+def run(command):
+    with tempfile.TemporaryDirectory() as temp:
+        home = Path(temp)
+        env = prepare(home, trace=True)
+        env["GTK_OVERLAY_SCROLLING"] = "1"
+        (home / "state/code-flow/help-seen").touch()
+        export = subprocess.check_output([*command, "--pr-flows", "42"], env=env)
+        assert export == subprocess.check_output([*command, "--pr-flows", "42"], env=env)
+        authored_cmd = [*command, "--pi-pr-flows", "42"]
+        authored = subprocess.check_output(authored_cmd, env=env)
+        assert json.loads(authored)["author"]["model"] == "fixture-author"
+        assert authored == subprocess.check_output(authored_cmd, env=env)
+        flows = json.loads(export)["flows"]
+        assert sorted(p for f in flows for s in f["steps"] for p in s["files"]) == sorted(PATHS.values())
+
+        # Hold the actual local fetch open long enough to interact with the toolbar.
+        uploader = home / "delayed-upload"
+        uploader.write_text('#!/bin/sh\nsleep 2\nexec git-upload-pack "$@"\n')
+        uploader.chmod(0o755)
+
+
+        def review(_):
+            Atspi.init()
+            xdo("windowfocus", window_id())
+            desktop = Atspi.get_desktop(0)
+            window = until("review window", lambda: find(desktop, "frame", MAIN))
+
+            def press(label):
+                button = until(label, lambda: find(window, "push button", label), timeout=15)
+                click(*midpoint(button))
+
+            press("Pr · " + TITLE)
+            press("Review by flow")
+            def label_visible(label):
+                try:
+                    return find(window, "label", label)
+                except GLib.Error:
+                    return False
+            until("authored flow", lambda: label_visible("Publish a document"))
+            until("unassigned files", lambda: find(window, "label", "Unassigned changes"))
+            check_scrollbar_drag(window)
+            press("Sidebar")
+            press("Fit all")
+            legend = ("Call", "Return", "Selected file")
+            def legend_bounds():
+                return [box(until(name, lambda: label_visible(name))) for name in legend]
+            fixed_bounds = legend_bounds()
+            all_paths = set(PATHS.values())
+            width = check_trace_positions(window, all_paths)
+            compact_relations = ("↓ From 1 · prepare document", "↑ To 1 · prepared model",
+                                 "↓ From 2 · document name", "↑ To 2 · formatted name")
+            full_relations = ("↓ prepare document", "↑ prepared model",
+                              "↓ document name", "↑ formatted name")
+            for relation in compact_relations:
+                until(relation, lambda: label_visible(relation))
+            connections = find(window, "check box", "Show all connections")
+            assert not connections.get_state_set().contains(Atspi.StateType.CHECKED)
+            helper = trace_cards(window)[PATHS["model"]][2]
+            click(*midpoint(helper.get_child_at_index(0).get_child_at_index(0)))
+            selected = "Publish a document › prepareModel() · model.ts"
+            until("helper patch selected", lambda: label_visible(selected))
+            for relations in (full_relations, compact_relations):
+                click(*midpoint(connections))
+                for relation in relations:
+                    until(relation, lambda: label_visible(relation))
+                assert label_visible(selected), "Changing connections lost the selected patch"
+            press("+")
+            until("Zoom did not resize caller card",
+                  lambda: check_trace_positions(window, all_paths) > width)
+            press("+")
+            xdo("key", "shift+Up", "shift+Left")
+            title = until("flow heading", lambda: label_visible("Publish a document"))
+            until("flow title outside viewport", lambda: box(title)[1] >= box(title.get_parent())[1])
+            assert legend_bounds() == fixed_bounds, "Zoom or pan moved the flow legend"
+            for call, result, heading in [
+                (*compact_relations[:2], "2. prepareModel()"),
+                (*compact_relations[2:], "3. format()"),
+            ]:
+                caption = until(call, lambda: label_visible(call))
+                returned = until(result, lambda: label_visible(result))
+                target = until(heading, lambda: label_visible(heading))
+                for label, following in [(caption, returned), (returned, target)]:
+                    # A wrapped GTK label can paint outside its measured allocation.
+                    last = label.get_character_extents(label.get_character_count() - 1,
+                                                       Atspi.CoordType.SCREEN)
+                    assert last.y + last.height <= box(following)[1] + 1, label.get_name()
+            destination = RESULTS / "pr_flows"
+            destination.mkdir(exist_ok=True, parents=True)
+            pixels(MAIN).save(destination / "authored-review.png")
+            toggle = find(window, "toggle button", "Hide specs")
+            click(*midpoint(toggle))
+            check_trace_positions(window, all_paths - {PATHS["spec"]})
+            click(*midpoint(find(window, "toggle button", "Specs hidden (1)")))
+            check_compact_diffs(window)
+            press("Back to folders")
+            until("folder layout restored", lambda: label_visible("DBTYPES"))
+            assert not any(label_visible(name) for name in legend), "Flow legend visible in folder view"
+            assert not find(window, "check box", "Show all connections"), "Folder map has flow controls"
+            press("Review by flow")
+            until("flow layout restored", lambda: label_visible("Publish a document"))
+            legend_bounds()
+            press("Sidebar")
+            press("Back to overview")
+            click(*midpoint(find(window, "check box", "Use Pi")))
+            press("Review by flow")
+            until("generated flow title", lambda: find(window, "label", flows[0]["title"]))
+            until("first step", lambda: find(window, "label", "1. " + flows[0]["steps"][0]["purpose"]))
+            subprocess.run(["git", "-C", str(home / "plancraft-review"), "config",
+                            "remote.origin.uploadpack", str(uploader)], check=True)
+            # Push a new head after the flow is already on screen.
+            source = home / "source"
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(source), *args], env=env, text=True).strip()
+            git("switch", "feature/publishing")
+            (source / "extra").mkdir()
+            (source / "extra" / "change.txt").write_text("New PR change")
+            git("add", "extra")
+            git("commit", "-m", "Extend open PR")
+            git("update-ref", "refs/pull/42/head", "HEAD")
+            metadata = json.loads((home / "pr.json").read_text())
+            metadata["headRefOid"] = git("rev-parse", "HEAD")
+            (home / "pr.json").write_text(json.dumps(metadata))
+            press("Refresh")
+            until("fetch has no progress feedback", lambda: find(window, "push button", "Refreshing…"))
+            for label in ["Sidebar", "?", "Home"]:
+                control = find(window, "push button", label)
+                assert control.get_state_set().contains(Atspi.StateType.SENSITIVE), label
+            press("Sidebar")
+            def refreshed():
+                try:
+                    return find(window, "label", "extra · other changes")
+                except GLib.Error:
+                    # Old cards disappear from the accessibility tree during replacement.
+                    return False
+            until("new PR change missing from refreshed flow", refreshed, timeout=20)
+            light = find(window, "check box", "Light mode")
+            click(*midpoint(light))
+            until("light canvas did not repaint", lambda: sum(n for n, rgb in pixels(MAIN).getcolors(2000000) if rgb == (244,246,248)) > 500)
+            click(*midpoint(light))
+            check_drag_highlight(window, flows[0]["title"])
+            press("Back to folders")
+            until("folder layout restored", lambda: find(window, "label", "DBTYPES"))
+            press("Review by flow")
+            until("flow layout restored", lambda: find(window, "label", flows[0]["title"]))
+
+        exercise(command, env, review, None, failure_directory=home)
+
+
+if __name__ == "__main__":
+    run([sys.argv[1]])

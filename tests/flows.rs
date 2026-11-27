@@ -3,7 +3,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    os::unix::fs::symlink,
     process::{Command, Output},
 };
 
@@ -66,13 +65,14 @@ fn compact_and_explicit_records_have_identical_positions_and_provenance() {
     assert!(String::from_utf8_lossy(&error.stderr).contains("Missing node id"));
 }
 
+#[cfg(unix)]
 #[test]
 fn rejects_symlinks_that_escape_source_checkout() {
     let root = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let file = outside.path().join("other");
     fs::write(&file, "evidence\n").unwrap();
-    symlink(file, root.path().join("inside.ts")).unwrap();
+    std::os::unix::fs::symlink(file, root.path().join("inside.ts")).unwrap();
     let input = json!({"version":1,"title":"Flow","edgeTypes":{},"edges":[],"regions":[{"id":"r","label":"R"}],
         "nodes":[{"id":"n","title":"A","kind":"step","region":"r","source":{"file":"inside.ts","line":1,
         "sha256":format!("{:x}",Sha256::digest(b"evidence\n"))}}]});

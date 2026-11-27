@@ -74,8 +74,45 @@ pub fn is_spec(path: &str) -> bool {
 
 pub struct PatchText {
     pub content: String,
+    pub preview: PatchPreview,
     /// Tag name and UTF-8 character range. GTK text iter offsets count characters.
     pub ranges: Vec<(&'static str, i32, i32)>,
+}
+
+/// A contiguous excerpt keeps the displayed old/new line numbers and the
+/// character offsets needed for selection and GTK text tags intact.
+pub struct PatchPreview {
+    pub bytes: std::ops::Range<usize>,
+    pub first_char: i32,
+    pub first_line: i32,
+    pub total_lines: usize,
+}
+
+impl PatchPreview {
+    fn new(content: &str, first_edit: i32) -> Self {
+        const ROWS: usize = 8;
+        let edit_byte = content
+            .char_indices()
+            .nth(first_edit as usize)
+            .map_or(0, |(byte, _)| byte);
+        let total_lines = content.lines().count();
+        let edit_row = content[..edit_byte].bytes().filter(|&b| b == b'\n').count();
+        let first = edit_row
+            .saturating_sub(1)
+            .min(total_lines.saturating_sub(ROWS));
+        let mut lines = content.split_inclusive('\n');
+        let start: usize = lines.by_ref().take(first).map(str::len).sum();
+        let mut end = start + lines.take(ROWS).map(str::len).sum::<usize>();
+        if content[..end].ends_with('\n') {
+            end -= 1;
+        }
+        Self {
+            bytes: start..end,
+            first_char: content[..start].chars().count() as i32,
+            first_line: first as i32,
+            total_lines,
+        }
+    }
 }
 
 pub fn patch_text(raw: &str) -> PatchText {
@@ -153,7 +190,16 @@ pub fn patch_text(raw: &str) -> PatchText {
         content.push_str("No text hunks (binary, rename, mode change, or empty file).");
         ranges.push(("context", 0, content.len() as i32));
     }
-    PatchText { content, ranges }
+    let first_edit = ranges
+        .iter()
+        .find(|(kind, _, _)| matches!(*kind, "add" | "del"))
+        .map_or(0, |range| range.1);
+    let preview = PatchPreview::new(&content, first_edit);
+    PatchText {
+        content,
+        ranges,
+        preview,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -248,6 +294,24 @@ impl Navigation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_retains_edit_and_offsets_across_unicode_and_long_context() {
+        let mut diff = String::from("@@ -1,14 +1,14 @@\n");
+        for _ in 0..11 {
+            diff.push_str(" naïve context\n");
+        }
+        diff.push_str("-before\n+after\n tail\n");
+        let patch = patch_text(&diff);
+        let preview = &patch.preview;
+        let text = &patch.content[preview.bytes.clone()];
+        assert_eq!(text.lines().count(), 8);
+        assert!(text.contains("-before") && text.contains("+after"));
+        assert_eq!(
+            patch.content[..preview.bytes.start].chars().count(),
+            preview.first_char as usize
+        );
+        assert_eq!(preview.first_line, 6);
+    }
     #[test]
     fn grouping_and_specs() {
         assert_eq!(
