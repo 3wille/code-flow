@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic offline subprocess speaking Pi's line-delimited RPC protocol."""
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -32,6 +33,47 @@ for raw in sys.stdin:
                 {"purpose": "publish()", "depth": 0, "files": [files["publish.ts"], files["model.spec.ts"]],
                  "references": [files["format.ts"]]},
             ]}]}
+            if not os.environ.get("CODE_FLOW_FIXTURE_LEGACY_FLOW"):
+                paths = {Path(f["path"]).name: f["path"] for f in snapshot["files"]}
+                def node(name, layer, file, col, depth, summary, text, kind, show, **fields):
+                    return dict(id=name, layer=layer, file=file, sequence=col, depth=depth, summary=summary,
+                                anchors=[dict(text=text, kind=kind, show=show, **fields)])
+                draft = {"flows": [{"title": "Publish a document", "steps": [
+                    node("Prepare review", "UI", paths["Review.tsx"], 0, 0,
+                         "Build the review model so the user can inspect the document before confirming publication.",
+                         "return prepareModel(document)", "call", "Prepare the review model"),
+                    node("Prepare model", "Model", paths["model.ts"], 0, 1,
+                         "Prepare a display name for the document.",
+                         "return format(document.name)", "call", "Format the document name",
+                         related=[dict(file=paths["Review.tsx"], label="Model consumer",
+                                       text="return prepareModel(document)")]),
+                    node("Format name", "Shared", paths["format.ts"], 0, 2,
+                         "Remove whitespace around the document name.",
+                         "return name.trim()", "return", "Return a trimmed name"),
+                    node("Confirm publication", "UI", paths["Review.tsx"], 1, 0,
+                         "Send the confirmed document for publication.",
+                         "return publishRpc(document)", "call", "Request publication"),
+                    node("Publish request", "Client", "apps/docs-frontend/src/publishRpc.ts", 1, 1,
+                         "Pass the publication request from the browser to the backend.",
+                         'backend.request("publish", document)', "call", "Send the publish request"),
+                    node("Publish document", "Worker", paths["publish.ts"], 2, 0,
+                         "Record the document as published and return the updated document.",
+                         "published: true", "return", "Return the published document",
+                         related=[dict(file=paths["model.spec.ts"], label="Publishing test",
+                                       text='it("publishes a document")')]),
+                ], "edges": [dict(zip(("from", "to", "kind", "label"), values)) for values in [
+                    ("Prepare review", "Prepare model", "call", "document"),
+                    ("Prepare model", "Format name", "call", "name"),
+                    ("Format name", "Prepare model", "return", "trimmed name"),
+                    ("Prepare model", "Prepare review", "return", "review model"),
+                    ("Confirm publication", "Publish request", "call", "confirmed document"),
+                    ("Publish request", "Publish document", "handoff", "publish RPC"),
+                    ("Publish document", "Publish request", "response", "published record"),
+                ]]}]}
+                draft["flows"][0]["steps"][0]["anchors"].insert(0, {
+                    "text": "export function prepareReview(document)", "kind": "call",
+                    "show": "Receive the document for review",
+                })
             send("response", command="prompt", success=True)
             send("message_update", assistantMessageEvent=dict(type="text_delta", delta=json.dumps(draft)))
             send("message_end", message=dict(role="assistant", model="fixture-author", provider="fixture"))

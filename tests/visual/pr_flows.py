@@ -7,8 +7,18 @@ import sys
 import tempfile
 
 from fixture import PATHS, TITLE, prepare
-from navigation import GLib, Atspi, box, children, click, find, midpoint, until
+from navigation import GLib, Atspi, box, children, click, find, midpoint, until as wait_for
 from scenarios import exercise, MAIN, RESULTS, pixels, window_id, xdo
+
+
+def until(description, check, timeout=4):
+    def while_allocating():
+        try:
+            return check()
+        except GLib.Error:
+            # A graph/patch can be replaced between two AT-SPI tree reads.
+            return False
+    return wait_for(description, while_allocating, timeout)
 
 
 def trace_cards(window):
@@ -150,10 +160,184 @@ def check_drag_highlight(window, title):
     raise AssertionError("No visible diff text to drag across")
 
 
-def run(command):
+def check_behavior_graph(command):
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
         env = prepare(home, trace=True)
+        (home / "state/code-flow/help-seen").touch()
+        (home / "state/code-flow/sidebar-hidden").touch()
+        bundle = subprocess.check_output([*command, "--pi-pr-flows", "42"], env=env)
+        flow = json.loads(bundle)["flows"][0]
+        graph = flow["graph"]
+        file_count = len({path for step in flow["steps"] for path in step["files"]})
+        destination = RESULTS / "pr_flows"
+        destination.mkdir(exist_ok=True, parents=True)
+        assert {e["kind"] for e in graph["edges"]} >= {"handoff", "response", "call", "return"}
+        assert len([n for n in graph["nodes"] if n["file"] == PATHS["web"]]) == 2
+        assert sum(s["files"].count(PATHS["web"]) for s in flow["steps"]) == 1
+
+        def review(reopened):
+            Atspi.init()
+            window = until("review window", lambda: find(Atspi.get_desktop(0), "frame", MAIN))
+            xdo("windowfocus", window_id())
+
+            def control(role, name):
+                return until(name, lambda: find(window, role, name), timeout=15)
+
+            def activate(name):
+                # Native GTK activation also works for a node several screens away.
+                assert control("push button", name).do_action(0), name
+
+            def checkbox_state(label, checked):
+                check = control("check box", label)
+                until(f"{label} should be {'checked' if checked else 'unchecked'}",
+                      lambda: check.get_state_set().contains(Atspi.StateType.CHECKED) == checked)
+                return check
+
+            def box_count(done):
+                control("label", f"{done} / {len(graph['nodes'])} boxes approved")
+
+            def patch_with(needle):
+                def locate():
+                    queue = [window]
+                    while queue:
+                        elem = queue.pop()
+                        role = elem.get_role_name()
+                        if role == "text" and elem.get_state_set().contains(Atspi.StateType.SHOWING):
+                            value = elem.get_text(0, -1)
+                            if needle in value:
+                                return value
+                        if role not in ("text", "label"):
+                            queue.extend(child for child in children(elem) if child)
+                return until("inspector did not show " + needle, locate)
+
+            activate("Pr · " + TITLE)
+            activate("Review by flow")
+            box_count(int(reopened))
+            if not reopened:
+                # Navigation starts on the upper-left box with its detail closed.
+                xdo("key", "v")
+                checkbox_state("Approve box: Prepare review", True)
+                box_count(1)
+                xdo("key", "j")
+                control("label", "Receive the document for review")
+                xdo("key", "j")
+                control("label", "Prepare the review model")
+                xdo("key", "k")
+                control("label", "Receive the document for review")
+                xdo("key", "Down")
+                patch_with("return format(document.name);")
+                xdo("key", "Down")
+                patch_with("return name.trim();")
+                xdo("key", "Up", "Up", "Right")
+                patch_with("return publishRpc(document);")
+                box_count(1)
+                return
+
+            activate("Prepare the review model")
+            first = patch_with("return prepareModel(document);")
+            assert "publishRpc(document)" not in first and "confirmationLabel" not in first
+            assert not find(window, "check box", "File viewed")
+            checkbox_state("Approve box: Prepare review", True)
+            checkbox_state("Approve box: Confirm publication", False)
+            activate("Format the document name")
+            picker = control("combo box", "Source · model.ts")
+            click(*midpoint(picker))
+            xdo("key", "End", "Return")
+            patch_with("return prepareModel(document);")
+            xdo("key","v")
+            box_count(1)
+            activate("Request publication")
+            patch_with("return publishRpc(document);")
+            xdo("key", "v")
+            checkbox_state("Approve box: Confirm publication", True)
+            box_count(2)
+            control("label", f"0 / {file_count} files viewed")
+            pixels(MAIN).save(destination / "approved-box.png")
+            full = control("toggle button", "Full file diff")
+            assert full.do_action(0)
+            patch_with("confirmationLabel")
+            assert not find(window, "check box", "File viewed")
+            xdo("key", "v")
+            box_count(2)
+            assert full.do_action(0)
+            activate("Review file changes")
+            extra = patch_with('confirmationLabel = "Publish"')
+            assert "return prepareModel(document);" not in extra
+            control("label", "4/6 changes approved")
+            xdo("key", "v")
+            box_count(2)
+            activate("Approve shown changes")
+            control("label", "6/6 changes approved · File viewed")
+            control("label", f"1 / {file_count} files viewed")
+            activate("Back to folders")
+            control("label", f"✓ 1 / {len(PATHS)} viewed")
+            title = control("label", "M  Review.tsx")
+            header = title.get_parent().get_parent()
+            assert find(header, "check box", "Viewed").get_state_set().contains(Atspi.StateType.CHECKED)
+            activate("Review by flow")
+            activate("Prepare the review model")
+            patch_with("return prepareModel(document);")
+            checkbox_state("Approve box: Prepare review", True)
+            xdo("key", "v")
+            box_count(1)
+            control("label", f"0 / {file_count} files viewed")
+            activate("Close detail")
+
+            def check_summaries():
+                for node in graph["nodes"]:
+                    summary = control("label", node["summary"])
+                    heading = control("push button", "Select box: " + node["title"])
+                    frame = summary.get_parent()
+                    ancestor = heading.get_parent()
+                    while ancestor and ancestor != frame:
+                        ancestor = ancestor.get_parent()
+                    assert ancestor == frame
+                    left, top, right, bottom = box(summary)
+                    assert top < bottom <= box(heading)[1], node["title"]
+                    # The final glyph of a wrapped sentence stays in its card.
+                    glyph = summary.get_character_extents(summary.get_character_count() - 1,
+                                                          Atspi.CoordType.SCREEN)
+                    assert left <= glyph.x < right and top <= glyph.y < bottom, node["title"]
+
+            check_summaries()
+            for payload in ("↓ document", "→ publish RPC", "← published record"):
+                edge = control("push button", payload)
+                until("edge caption ellipsized to a few pixels: " + payload,
+                      lambda: box(edge)[2] - box(edge)[0] >= 5 * len(payload))
+            activate("−")
+            check_summaries()
+            activate("85%")
+            activate("Send the publish request")
+            patch_with('backend.request("publish", document)')
+            approve_context = find(window, "check box", "Approve snippet")
+            assert not approve_context or not approve_context.get_state_set().contains(Atspi.StateType.SENSITIVE)
+            activate("Return the published document")
+            snippet = patch_with("published: true")
+            assert "latestSupportedRevision" not in snippet
+            full = control("toggle button", "Full file diff")
+            assert full.do_action(0)
+            patch_with("latestSupportedRevision")
+            picker = control("combo box", "Source · publish.ts")
+            click(*midpoint(picker))
+            xdo("key", "End", "Return")
+            patch_with('it("publishes a document")')
+            activate("Close detail")
+            control("push button", "Select box: Prepare review")
+            assert not find(window, "check box", "Approve snippet")
+            pixels(MAIN).save(destination / "authored-graph.png")
+
+        for reopened in (False, True):
+            exercise(command, env, review, reopened, failure_directory=home)
+
+
+def run(command):
+    check_behavior_graph(command)
+    with tempfile.TemporaryDirectory() as temp:
+        home = Path(temp)
+        env = prepare(home, trace=True)
+        # Old agent exports and rules-based reviews still use the diff-card map.
+        env["CODE_FLOW_FIXTURE_LEGACY_FLOW"] = "1"
         env["GTK_OVERLAY_SCROLLING"] = "1"
         (home / "state/code-flow/help-seen").touch()
         export = subprocess.check_output([*command, "--pr-flows", "42"], env=env)

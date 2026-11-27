@@ -57,19 +57,154 @@ function area(path) {
     return parts.length > 1 ? parts[0] : 'Repository root'
 }
 
+const anchorKinds = new Set(['step', 'call', 'return', 'if', 'ok', 'error', 'write'])
+const edgeKinds = new Set(['call', 'return', 'handoff', 'response', 'sequence'])
+
+function textField(value, label) {
+    if (typeof value !== 'string' || !value.trim()) throw Error('Missing ' + label)
+    return value.trim()
+}
+
+function nodeSummary(step, title) {
+    const normalize = value => value.replace(/[.!?]+$/, '').toLowerCase()
+    const summaries = [step.summary, step.review?.purpose, step.purpose]
+    for (const [index, value] of summaries.entries()) {
+        if (value == null) continue
+        if (typeof value !== 'string') throw Error('Invalid summary in ' + step.id)
+        let sentence = value.trim().replace(/\s+/g, ' ')
+        // Earlier review exports prefixed a purpose with its method name.
+        if (index > 0) sentence = sentence.replace(/^[\w$.]+(?:\(\))? · /u, '')
+        if (sentence && normalize(sentence) !== normalize(title)) return sentence
+    }
+}
+
+function repoPath(value) {
+    const path = value
+    if (typeof path !== 'string' || !path || /^[a-z]:\//i.test(path) || /[\\\0]/.test(path)
+        || path.split('/').some((p) => !p || p === '..' || p === '.'))
+        throw Error('Expected a repository-relative source file: ' + path)
+    return value
+}
+
+// Match Flowgen's symbol-scoped anchor convention for TypeScript declarations.
+// The body starts after the parameters (which may contain object types).
+function symbolScope(lines, symbol, file) {
+    if (!symbol) return [0, lines.length]
+    const name = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const decl = new RegExp('(function\\s+' + name + '\\b|^\\s*(?:async\\s+)?' + name +
+        '\\s*\\(|(?:const|let|var)\\s+' + name + '\\s*=|' + name + ':\\s)')
+    const start = lines.findIndex((line) => decl.test(line))
+    if (start < 0) throw Error('Unknown symbol ' + symbol + ' in ' + file)
+    let parens = 0, braces = 0, body = false, parameters = false
+    for (let i = start; i < lines.length; i++) {
+        for (const ch of lines[i]) {
+            if (!body && ch === '(') { parens++; parameters = true }
+            if (!body && ch === ')') parens--
+            if (ch === '{' && !parens) { braces++; body = true }
+            if (body && ch === '}' && --braces === 0) return [start, i + 1]
+        }
+        if (!body && parameters && !parens && /=>|;\s*$/.test(lines[i])) return [start, i + 1]
+    }
+    return [start, lines.length]
+}
+
+export function pinnedGraphSource(root, merge, head, oldPaths = new Map()) {
+    const contents = new Map()
+    return (file, side) => {
+        const path = side === 'base' ? oldPaths.get(file) ?? file : file
+        const object = (side === 'base' ? merge : head) + ':' + repoPath(path)
+        if (!contents.has(object)) {
+            const source = execFileSync('git', ['-C', root, 'cat-file', 'blob', object],
+                { encoding: 'utf8', windowsHide: true, maxBuffer: 128 * 1024 * 1024,
+                    stdio: ['ignore', 'pipe', 'pipe'] })
+            contents.set(object, source)
+        }
+        return contents.get(object)
+    }
+}
+
+/** Resolve Flowgen's author-selected statements against the pinned comparison.
+ * Cards may use unchanged source or revisit one file at different line anchors.
+ */
+export function resolveDiagramGraph(def, readSource, changedPaths) {
+    if (!Array.isArray(def.steps) || !def.steps.length) throw Error('Expected Flowgen steps')
+    const ids = new Set(), cells = new Set(), sources = new Map()
+    function locate(file, spec, symbol) {
+        const side = spec.side ?? 'head'
+        if (side !== 'head' && side !== 'base') throw Error('Unknown anchor side in ' + file)
+        const key = side + ':' + file
+        if (!sources.has(key)) sources.set(key, readSource(file, side).split(/\r?\n/))
+        const lines = sources.get(key)
+        const needle = textField(spec.text, 'source text for ' + file)
+        const [start, end] = symbolScope(lines, symbol, file)
+        const hits = []
+        for (let i = start; i < end; i++)
+            if (lines[i].trim().includes(needle)) hits.push(i)
+        if (!hits.length || (spec.nth == null && hits.length !== 1))
+            throw Error('Anchor in ' + file + ' matched ' + hits.length + ' lines: ' + needle)
+        const nth = spec.nth ?? 1
+        if (!Number.isSafeInteger(nth) || nth < 1 || nth > hits.length)
+            throw Error('Anchor occurrence out of range in ' + file + ': ' + needle)
+        const index = hits[nth - 1]
+        return { line: index + 1, side, source: lines[index] }
+    }
+    const nodes = def.steps.map((step) => {
+        const id = textField(step.id, 'node id')
+        const file = repoPath(step.file)
+        const sequence = step.sequence ?? step.grid?.[0], depth = step.depth ?? step.grid?.[1]
+        if (![sequence, depth].every((v) => Number.isSafeInteger(v) && v >= 0 && v <= 4096))
+            throw Error('Invalid Flowgen position for ' + id)
+        const cell = sequence + ':' + depth
+        if (ids.has(id) || cells.has(cell)) throw Error('Repeated node id or grid position: ' + id)
+        ids.add(id)
+        cells.add(cell)
+        if (step.layer != null && typeof step.layer !== 'string') throw Error('Invalid layer in ' + id)
+        if (!Array.isArray(step.anchors) || !step.anchors.length) throw Error('No anchors in ' + id)
+        const anchors = step.anchors.map((value) => {
+            const spec = typeof value === 'string' ? { text: value } : value
+            const location = locate(file, spec, step.symbol)
+            const kind = spec.kind ?? 'step'
+            if (!anchorKinds.has(kind)) throw Error('Unknown anchor kind in ' + id + ': ' + kind)
+            const related = (spec.related ?? []).map((item) => {
+                const support = repoPath(item.file)
+                if (!changedPaths.has(support)) throw Error('Unknown related changed file: ' + support)
+                const label = textField(item.label, 'related change description for ' + support)
+                if (item.line != null) throw Error('Use source text to verify related line in ' + support)
+                if (!item.text) return { file: support, label }
+                return { file: support, label, ...locate(support, item, null) }
+            })
+            return { kind, show: textField(spec.show ?? location.source, 'statement'), ...location, related }
+        })
+        const title = textField(step.title ?? id, 'node title')
+        const node = { id, title, layer: step.layer ?? '', file, sequence, depth, anchors }
+        const summary = nodeSummary(step, title)
+        if (summary) node.summary = summary
+        return node
+    })
+    const edges = (def.edges ?? []).map(({ from, to, kind = 'sequence', label = '' }) => {
+        if (!ids.has(from) || !ids.has(to)) throw Error('Unknown edge endpoint: ' + from + ' → ' + to)
+        if (!edgeKinds.has(kind)) throw Error('Unknown Flowgen edge kind: ' + kind)
+        if (typeof label !== 'string') throw Error('Expected an edge label for ' + from)
+        return { from, to, kind, label }
+    })
+    return { nodes, edges }
+}
+
 // Project a tracked Flowgen diagram onto the steps that still own a patch.
 // Only an explicit call edge between retained steps establishes a caller.
-function projectDiagram(def, match) {
+function projectDiagram(def, match, anchored) {
     const nodes = []
     for (const step of def.steps) {
         const owned = new Set([step.file, ...(step.review?.files ?? [])])
+        for (const anchor of step.anchors ?? [])
+            for (const related of anchor.related ?? []) owned.add(related.file)
         const files = match((p) => owned.has(p))
         if (!files.length) continue
         const purpose = step.review?.purpose || step.symbol ||
             step.anchors?.map((a) => a.show).filter(Boolean).join(' · ') || step.id || step.file
         nodes.push({
             step,
-            patch: { purpose, files },
+            patch: anchored ? { node: step.id, purpose, files } : { purpose, files },
             col: step.sequence ?? step.grid?.[0],
             row: step.depth ?? step.grid?.[1],
         })
@@ -116,7 +251,7 @@ function projectDiagram(def, match) {
 }
 
 export function generate(root, base, revision, defaults = []) {
-    const git = (...args) => execFileSync('git', ['-C', root, ...args], { maxBuffer: 128 * 1024 * 1024 })
+    const git = (...args) => execFileSync('git', ['-C', root, ...args], { windowsHide: true, maxBuffer: 128 * 1024 * 1024 })
     const commit = (ref) =>
         git('rev-parse', '--verify', '--end-of-options', ref + '^{commit}')
             .toString()
@@ -136,9 +271,9 @@ export function generate(root, base, revision, defaults = []) {
     files.sort((a, b) => cmp(a.path, b.path))
     const remaining = new Set(files)
     const flows = []
-    const append = (title, steps) => {
+    const append = (title, steps, graph) => {
         steps = steps.filter((s) => s.files.length)
-        if (steps.length) flows.push({ title, steps })
+        if (steps.length || graph) flows.push(graph ? { title, steps, graph } : { title, steps })
     }
     const match = (predicate) => {
         const paths = []
@@ -192,14 +327,62 @@ export function generate(root, base, revision, defaults = []) {
         }
     }
     if (configs.includes('.flowgen/review-rules.json')) rules(read('.flowgen/review-rules.json'))
+    const changedPaths = new Set(files.map((f) => f.path))
+    const changedNames = new Set([...changedPaths, ...files.map((f) => f.old)])
+    const readSource = pinnedGraphSource(root, merge, head, new Map(files.map((f) => [f.path, f.old])))
     for (const path of configs.filter((p) => p.endsWith('.flow.json'))) {
         const def = read(path)
         if (!def.title || !Array.isArray(def.steps)) continue
-        append(def.title, projectDiagram(def, match))
+        const anchored = def.steps.some((s) => s.anchors?.length)
+        const steps = projectDiagram(def, match, anchored)
+        // A second trace can use the same source at different statements. Keep
+        // its graph even when the first trace already owns all of its patches.
+        const shared = anchored && def.steps.some((s) => changedNames.has(s.file) ||
+            s.review?.files?.some((p) => changedNames.has(p)) ||
+            s.anchors?.some((a) => a.related?.some((r) => changedNames.has(r.file))))
+        if (steps.length || shared)
+            append(def.title, steps, anchored ? resolveDiagramGraph(def, readSource, changedPaths) : null)
     }
     rules(defaults)
     infer([...remaining], root, append)
     return { format: 'flowgen-pr-review-v1', merge, head, flows }
+}
+
+// Pi writes the same Flowgen definitions as a repository author. Ownership
+// belongs to the review checklist; it never removes shared nodes from a trace.
+export function authoredGroups(definitions, manifest, readSource) {
+    if (!Array.isArray(definitions) || !definitions.length) throw Error('Missing authored flows')
+    const paths = new Set(manifest)
+    const owned = new Set()
+    const groups = definitions.map((def) => {
+        const title = textField(def.title, 'flow title')
+        const graph = resolveDiagramGraph(def, readSource, paths)
+        const steps = []
+        let touchesComparison = false
+        for (const step of def.steps) {
+            const files = []
+            const candidates = [step.file, ...(step.review?.files ?? [])]
+            for (const anchor of step.anchors)
+                for (const item of anchor.related ?? []) candidates.push(item.file)
+            for (const path of candidates) {
+                if (path !== step.file && !paths.has(path)) throw Error('Unknown supporting change: ' + path)
+                if (!paths.has(path)) continue
+                touchesComparison = true
+                if (!owned.has(path)) {
+                    owned.add(path)
+                    files.push(path)
+                }
+            }
+            if (files.length)
+                steps.push({ node: step.id, purpose: step.title ?? step.id, files })
+        }
+        if (!touchesComparison) throw Error('Flow has no changed source or supporting file: ' + title)
+        return { title, steps, graph }
+    })
+    const missing = manifest.filter((path) => !owned.has(path))
+    if (missing.length) groups.push({ title: 'Unassigned changes',
+        steps: [{ purpose: 'Review remaining files', files: missing }] })
+    return groups
 }
 
 // Join changed JS/TS modules through relative imports observed in their Git blobs.
@@ -226,6 +409,7 @@ function infer(files, repo, append) {
     const batch = (option, ids) =>
         execFileSync('git', ['-C', repo, 'cat-file', option], {
             input: ids.join('\n') + '\n',
+            windowsHide: true,
             maxBuffer: 16 * 1024 * 1024,
         })
     const sizes = modules.length
