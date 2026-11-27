@@ -1,5 +1,8 @@
 //! A native GTK layout keeps text selectable and lets the scrolled window
 //! handle accelerated, two-axis touchpad movement without rebuilding cards.
+mod behavior_graph;
+mod behavior_inspector;
+mod box_review;
 mod input;
 mod model;
 mod pan;
@@ -66,6 +69,8 @@ pub struct Canvas {
     search_count: gtk::Label,
 
     flow: RefCell<Option<review_flow::ReviewFlow>>,
+    graph_group: Cell<usize>,
+    graph: std::cell::OnceCell<behavior_graph::BehaviorGraph>,
     files: Vec<FilePatch>,
     patches: Vec<PatchText>,
     expanded_diffs: RefCell<HashSet<usize>>,
@@ -73,6 +78,9 @@ pub struct Canvas {
     navigation: RefCell<model::Navigation>,
     paths: HashMap<String, usize>,
     progress: Progress,
+    approved: RefCell<Vec<HashSet<usize>>>,
+    approved_boxes: RefCell<HashSet<String>>,
+    box_changes: progress::BoxChanges,
     viewed: RefCell<HashSet<usize>>,
     open: Option<OpenFile>,
     changed: RefCell<Option<Box<dyn Fn()>>>,
@@ -115,18 +123,29 @@ impl Canvas {
         bundle: Option<&[u8]>,
         open: Option<OpenFile>,
     ) -> Result<Rc<Self>, String> {
-        let progress = Progress::open(scope, head)?;
+        let progress = Progress::open(scope, merge, head)?;
+        let patches: Vec<_> = files.iter().map(|f| patch_text(&f.patch)).collect();
+        let paths = files.iter().enumerate().map(|(i, f)| (f.path.clone(), i)).collect();
+        let flow = bundle
+            .map(|bytes| {
+                review_flow::ReviewFlow::load(bytes, merge, head, &paths, &files, &patches)
+            })
+            .transpose()?;
+        let box_changes = match &flow {
+            Some(flow) => progress.reconcile_boxes(&flow.box_reviews, &files).map_err(|e| e.to_string())?,
+            None => progress::BoxChanges::default(),
+        };
+        let approved_boxes = progress.approved_boxes().map_err(|e| e.to_string())?;
         let mut viewed = HashSet::new();
-        let mut paths = HashMap::new();
+        let mut approved = Vec::with_capacity(files.len());
         for (i, f) in files.iter().enumerate() {
-            if progress.viewed(f).map_err(|e| e.to_string())? {
+            let all = patches[i].review_rows();
+            let rows = progress.approved_rows(f, all).map_err(|e| e.to_string())?;
+            if !all.is_empty() && rows.len() == all.len() {
                 viewed.insert(i);
             }
-            paths.insert(f.path.clone(), i);
+            approved.push(rows);
         }
-        let flow = bundle
-            .map(|bytes| review_flow::ReviewFlow::parse(bytes, merge, head, &paths))
-            .transpose()?;
         let widget = gtk::Box::new(V, 8);
         let tools = gtk::Box::new(H, 8);
         let zoom_out = gtk::Button::with_label("−");
@@ -172,7 +191,9 @@ impl Canvas {
         let all_connections = gtk::CheckButton::with_label("Show all connections");
         all_connections.set_no_show_all(true);
         all_connections.set_visible(flow.is_some());
-        all_connections.set_tooltip_text(Some("Draw the complete paths between callers and called methods."));
+        all_connections.set_tooltip_text(Some(
+            "Draw the complete paths between callers and called methods.",
+        ));
         let row = gtk::Box::new(H, 8);
         let picker = gtk::ComboBoxText::new();
         picker.set_tooltip_text(Some("Choose a flow. Follow calls down, returns back up, and the next top-level step to the right."));
@@ -187,14 +208,17 @@ impl Canvas {
         related.set_no_show_all(true);
         let credit = gtk::Label::new(flow.as_ref().and_then(|f| f.author.as_deref()));
         credit.set_no_show_all(true);
+        let has_initial_flow = flow.is_some();
+        picker.set_no_show_all(true);
         if let Some(flow) = &flow {
             for (i, title) in flow.titles.iter().enumerate() {
                 let count = flow.positions.iter().filter(|p| p.0 == i).count();
                 picker.append_text(&format!("{title} ({count})"));
             }
             picker.set_active(Some(0));
-            row.pack_start(&picker, false, false, 0);
+            picker.show();
         }
+        row.pack_start(&picker, false, false, 0);
         row.pack_start(&related, false, false, 0);
         row.pack_start(&all_connections, false, false, 0);
         credit.set_ellipsize(pango::EllipsizeMode::End);
@@ -274,8 +298,9 @@ impl Canvas {
             preview.set_margin_top(y.max(0));
             preview.set_margin_bottom((scroll.allocated_height() - y - page.allocated_height()).max(0));
         }));
-        widget.pack_start(&viewport, true, true, 0);
-        let patches = files.iter().map(|f| patch_text(&f.patch)).collect();
+        let split = gtk::Paned::new(V);
+        split.pack1(&viewport, true, false);
+        widget.pack_start(&split, true, true, 0);
         let natural_sizes = render::NaturalSizes::new(files.len());
         let canvas = Rc::new(Self {
             merge: merge.to_owned(),
@@ -298,6 +323,8 @@ impl Canvas {
             search_entry,
             search_count,
             flow: RefCell::new(flow),
+            graph_group: Cell::new(0),
+            graph: std::cell::OnceCell::new(),
             files,
             patches,
             natural_sizes,
@@ -305,6 +332,9 @@ impl Canvas {
             navigation: RefCell::default(),
             paths,
             progress,
+            approved: RefCell::new(approved),
+            approved_boxes: RefCell::new(approved_boxes),
+            box_changes,
             viewed: RefCell::new(viewed),
             open,
             changed: RefCell::default(),
@@ -327,6 +357,14 @@ impl Canvas {
             generation: Cell::default(),
             camera_updates: RefCell::default(),
         });
+        let graph = behavior_graph::BehaviorGraph::new(
+            &canvas,
+            &split,
+            [tools, row, location],
+            &import,
+            &picker,
+        );
+        let _ = canvas.graph.set(graph);
         let update_links = glib::clone!(@weak canvas, @weak related => move |picker: &gtk::ComboBoxText| {
             let menu = gtk::Menu::new();
             let flow = canvas.flow.borrow();
@@ -345,6 +383,12 @@ impl Canvas {
         picker.connect_changed(update_links);
         picker.connect_changed(glib::clone!(@weak canvas => move |picker| {
             if let Some(column) = picker.active() {
+                let was_graph = canvas.behavior().is_some();
+                canvas.graph_group.set(column as usize);
+                if was_graph || canvas.behavior().is_some() {
+                    canvas.change_graph();
+                    return;
+                }
                 let target = canvas.flow.borrow().as_ref().and_then(|flow| {
                     flow.positions.iter().enumerate()
                         .filter(|(i, p)| p.0 == column as usize && (!canvas.spec.is_active() || !is_spec(&canvas.files[*i].path)))
@@ -357,9 +401,10 @@ impl Canvas {
         let head = head.to_owned();
         let saved_flow = RefCell::new(None);
         import.connect_clicked(glib::clone!(@weak canvas => move |button| {
-            if picker.parent().is_some() {
+            if has_initial_flow {
                 let previous = canvas.flow.replace(saved_flow.take());
                 saved_flow.replace(previous);
+                canvas.graph_group.set(0);
                 let showing = canvas.flow.borrow().is_some();
                 button.set_label(if showing { "Back to folders" } else { "Review by flow" });
                 picker.set_visible(showing);
@@ -371,7 +416,17 @@ impl Canvas {
                 picker.set_active(Some(0));
                 canvas.pan_to((0.0, 0.0));
             } else {
+                canvas.graph_group.set(0);
                 canvas.toggle_review_flow(button, &merge, &head);
+                picker.remove_all();
+                if let Some(flow) = canvas.flow.borrow().as_ref() {
+                    for title in &flow.titles { picker.append_text(title); }
+                    credit.set_text(flow.author.as_deref().unwrap_or(""));
+                    credit.set_tooltip_text(flow.author.as_deref());
+                }
+                picker.set_visible(canvas.shows_flow());
+                credit.set_visible(canvas.is_authored());
+                if canvas.shows_flow() {picker.set_active(Some(0));}
             }
             legend.set_visible(canvas.shows_flow());
             canvas.all_connections.set_visible(canvas.shows_flow());
@@ -450,15 +505,23 @@ impl Canvas {
     pub fn selection(&self) -> Option<Selection> {
         self.selection.borrow().clone()
     }
-    pub fn is_viewed(&self, path: &str) -> bool {
-        self.paths
-            .get(path)
-            .is_some_and(|i| self.viewed.borrow().contains(i))
+    pub fn file_review_marker(&self, i: usize) -> &'static str {
+        if self.viewed.borrow().contains(&i) {
+            "✓"
+        } else if self.approved.borrow()[i].is_empty() {
+            "○"
+        } else {
+            "◐"
+        }
     }
     pub fn on_viewed_changed(&self, callback: impl Fn() + 'static) {
         self.changed.replace(Some(Box::new(callback)));
     }
     pub fn toggle_viewed(self: &Rc<Self>) {
+        if let Some(graph) = self.behavior() {
+            graph.toggle_box(self);
+            return;
+        }
         // Resolve the active file at dispatch. A previous V or arrow in this
         // same burst may have advanced to a different card.
         self.after_zoom(|c| {
@@ -471,6 +534,140 @@ impl Canvas {
     fn set_viewed(self: &Rc<Self>, i: usize, value: bool) {
         self.after_zoom(move |c| c.apply_viewed(i, value));
     }
+    fn file_progress(&self, i: usize) -> (usize, usize) {
+        (
+            self.approved.borrow()[i].len(),
+            self.patches[i].review_rows().len(),
+        )
+    }
+    pub fn shows_box_graph(&self) -> bool {
+        self.behavior().is_some()
+    }
+    pub fn navigate_step(self: &Rc<Self>, forward: bool) {
+        if let Some(graph) = self.behavior() {
+            graph.navigate_step(self, forward);
+        }
+    }
+    fn box_approved(&self, node: usize) -> bool {
+        self.flow
+            .borrow()
+            .as_ref()
+            .and_then(|f| f.box_reviews.get(self.graph_group.get()))
+            .and_then(|boxes| boxes.get(node))
+            .is_some_and(|b| self.approved_boxes.borrow().contains(&b.key))
+    }
+    fn all_box_progress(&self) -> Option<(usize, usize)> {
+        let flow = self.flow.borrow();
+        let groups = &flow.as_ref()?.box_reviews;
+        if groups.iter().filter(|g| !g.is_empty()).count() < 2 {
+            return None;
+        }
+        let markers = self.approved_boxes.borrow();
+        let done = groups
+            .iter()
+            .flatten()
+            .filter(|b| markers.contains(&b.key))
+            .count();
+        Some((done, groups.iter().map(Vec::len).sum()))
+    }
+    fn set_box_approved(&self, node: usize, value: bool) {
+        let flow = self.flow.borrow();
+        let Some(b) = flow
+            .as_ref()
+            .and_then(|f| f.box_reviews.get(self.graph_group.get()))
+            .and_then(|boxes| boxes.get(node))
+        else {
+            return;
+        };
+        match self.progress.set_box(b, &self.files, &self.patches, value) {
+            Ok(files) => {
+                if value {
+                    self.approved_boxes.borrow_mut().insert(b.key.clone());
+                } else {
+                    self.approved_boxes.borrow_mut().remove(&b.key);
+                }
+                for (index, rows) in files {
+                    self.update_approved_rows(index, rows);
+                }
+                self.refresh_review_controls();
+            }
+            Err(e) => self.review_error(&e),
+        }
+    }
+    fn review_error(&self, error: &rusqlite::Error) {
+        if let Some(graph) = self.behavior() {
+            graph.sync_progress(self);
+            graph.inspector.sync_viewed();
+            graph.show_progress_error(&error.to_string());
+        } else {
+            self.count
+                .set_text(&format!("Could not save review progress: {error}"));
+        }
+    }
+    fn review_rows_in(&self, i: usize, range: std::ops::Range<usize>) -> &[usize] {
+        let rows = self.patches[i].review_rows();
+        let start = rows.partition_point(|&r| r < range.start);
+        let len = rows[start..].partition_point(|&r| r < range.end);
+        &rows[start..start + len]
+    }
+    fn snippet_progress(&self, i: usize, range: std::ops::Range<usize>) -> (usize, usize) {
+        let rows = self.review_rows_in(i, range);
+        let approved = self.approved.borrow();
+        (
+            rows.iter().filter(|r| approved[i].contains(r)).count(),
+            rows.len(),
+        )
+    }
+    fn next_unreviewed_row(&self, i: usize, from: usize) -> Option<usize> {
+        let rows = self.patches[i].review_rows();
+        let start = rows.partition_point(|&r| r < from);
+        let approved = self.approved.borrow();
+        rows[start..]
+            .iter()
+            .chain(&rows[..start])
+            .copied()
+            .find(|r| !approved[i].contains(r))
+    }
+    fn set_snippet_reviewed(&self, i: usize, range: std::ops::Range<usize>, value: bool) {
+        let all = self.patches[i].review_rows();
+        let rows = self.review_rows_in(i, range);
+        if rows.is_empty() {
+            return;
+        }
+        match self.progress.set_rows(&self.files[i], all, rows, value) {
+            Ok(approved) => {
+                self.update_approved_rows(i, approved);
+                self.refresh_review_controls();
+            }
+            Err(e) => self.review_error(&e),
+        }
+    }
+    fn update_approved_rows(&self, i: usize, approved: HashSet<usize>) {
+        if !approved.is_empty() && approved.len() == self.patches[i].review_rows().len() {
+            self.viewed.borrow_mut().insert(i);
+        } else {
+            self.viewed.borrow_mut().remove(&i);
+        }
+        self.approved.borrow_mut()[i] = approved;
+    }
+    fn reload_box_markers(&self) {
+        match self.progress.approved_boxes() {
+            Ok(markers) => {
+                self.approved_boxes.replace(markers);
+            }
+            Err(e) => self.review_error(&e),
+        }
+    }
+    fn refresh_review_controls(&self) {
+        if let Some(graph) = self.behavior() {
+            graph.sync_progress(self);
+            graph.inspector.sync_viewed();
+        }
+        self.update_location();
+        if let Some(callback) = &*self.changed.borrow() {
+            callback();
+        }
+    }
     fn apply_viewed(self: &Rc<Self>, i: usize, value: bool) {
         if let Err(e) = self.progress.set(&self.files[i], value) {
             self.count
@@ -479,6 +676,12 @@ impl Canvas {
             self.update_location();
             return;
         }
+        self.reload_box_markers();
+        self.approved.borrow_mut()[i] = if value {
+            self.patches[i].review_rows().iter().copied().collect()
+        } else {
+            HashSet::new()
+        };
         let next = if value {
             let mut viewed = self.viewed.borrow_mut();
             viewed.insert(i);
@@ -487,14 +690,20 @@ impl Canvas {
             self.viewed.borrow_mut().remove(&i);
             None
         };
-        self.render();
-        if let Some(next) = next {
-            // Select synchronously so a repeated V acts on the next file even
-            // before GTK finishes allocating the newly collapsed card.
-            self.select_file(next);
-            self.after_layout(move |c| c.center(next));
+        if let Some(graph) = self.behavior() {
+            graph.sync_progress(self);
+            graph.inspector.sync_viewed();
+            self.update_location();
         } else {
-            self.jump_to_file(&self.files[i].path);
+            self.render();
+            if let Some(next) = next {
+                // Select synchronously so a repeated V acts on the next file even
+                // before GTK finishes allocating the newly collapsed card.
+                self.select_file(next);
+                self.after_layout(move |c| c.center(next));
+            } else {
+                self.jump_to_file(&self.files[i].path);
+            }
         }
         if let Some(callback) = &*self.changed.borrow() {
             callback();
@@ -503,9 +712,15 @@ impl Canvas {
     fn update_reference_output(&self) {
         // The review builder deliberately does not resolve or infer dependency
         // edges. Preserve the original per-file summary when the mode is used.
-        let summary = self.active_file().filter(|_| self.references.is_active()).map(|file| {
-            format!("Reference links for {}\nFile dependencies are not analyzed for this review.", file.path)
-        });
+        let summary = self
+            .active_file()
+            .filter(|_| self.references.is_active())
+            .map(|file| {
+                format!(
+                    "Reference links for {}\nFile dependencies are not analyzed for this review.",
+                    file.path
+                )
+            });
         self.references.set_tooltip_text(summary.as_deref());
     }
 
@@ -620,7 +835,9 @@ impl Canvas {
         self.search_count.set_text(&format!("{} hits", hits.len()));
         self.hits.replace(hits);
         self.hit_index.set(None);
-        self.render();
+        if self.behavior().is_none() {
+            self.render();
+        }
         self.search_next(1);
     }
     fn search_next(self: &Rc<Self>, step: i32) {
@@ -640,6 +857,13 @@ impl Canvas {
         }
         let hit = self.hits.borrow()[index];
         self.search_count.set_text(&format!("{} / {n}", index + 1));
+        if self.behavior().is_some() {
+            self.jump_to_file(&self.files[hit.file].path);
+            if let Some(graph) = self.behavior() {
+                graph.inspector.highlight_hit(hit);
+            }
+            return;
+        }
         self.jump_to_file(&self.files[hit.file].path);
         self.after_layout(move |c| c.highlight_hit(hit, true));
     }

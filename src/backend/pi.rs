@@ -65,6 +65,8 @@ pub fn history(scope: &str) -> Result<Vec<Value>> {
 
 fn append(dir: &Path, role: &str, text: &str, context: &Value, runtime: &Value) -> Result<()> {
     let mut f = OpenOptions::new()
+        // Windows needs read or write access to lock an append handle.
+        .read(true)
         .append(true)
         .create(true)
         .open(dir.join("conversation.jsonl"))
@@ -183,6 +185,7 @@ fn send(writer: &mut impl Write, record: Value) -> Result<()> {
 struct Reply {
     text: String,
     runtime: Value,
+    last_assistant_start: usize,
 }
 
 fn rpc(
@@ -199,6 +202,7 @@ fn rpc(
     let Reply {
         text: answer,
         runtime,
+        last_assistant_start,
     } = reply;
     let stderr = File::create(dir.join("rpc-stderr.log")).map_err(|e| e.to_string())?;
     let mut cmd = command(&settings()?, &dir.join("session.jsonl"), instructions);
@@ -271,6 +275,9 @@ fn rpc(
                         && event["data"]["disposition"] == "handled" =>
                 {
                     break
+                }
+                "message_start" if event["message"]["role"] == "assistant" => {
+                    *last_assistant_start = answer.len();
                 }
                 "message_update" if event["assistantMessageEvent"]["type"] == "text_delta" => {
                     let delta = str_field(&event["assistantMessageEvent"], "delta");
@@ -360,7 +367,10 @@ pub(super) fn author(
     if reply.runtime["source"] != "used" {
         return Err("Pi returned no confirmed authoring model.".into());
     }
-    Ok((reply.text, reply.runtime))
+    // Pi can describe an inspection before reading source. Only the last
+    // assistant message is the authored JSON document.
+    let document = reply.text.split_off(reply.last_assistant_start);
+    Ok((document, reply.runtime))
 }
 
 pub fn ask(
@@ -373,13 +383,7 @@ pub fn ask(
 ) {
     let run = (|| {
         let dir = dir(scope)?;
-        let lock = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(dir.join("session.lock"))
-            .map_err(|e| e.to_string())?;
-        lock.try_lock_exclusive()
-            .map_err(|_| "This PR chat is already answering in another window.")?;
+        let _session = lock_session(&dir)?;
         let repo = Clone::open(root, Some(cancel))?;
         let _guard = repo.review_lock(false)?;
         check_head(&repo, context)?;
@@ -400,6 +404,7 @@ pub fn ask(
         let Reply {
             text: mut answer,
             runtime,
+            ..
         } = reply;
         match &result {
             Err(e) => {
@@ -417,9 +422,54 @@ pub fn ask(
     emit(Event::Finished(run));
 }
 
+fn lock_session(dir: &Path) -> Result<super::FileLock> {
+    super::try_file_lock(
+        &dir.join("session.lock"),
+        true,
+        "This PR chat is already answering in another window.",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn session_lock_rejects_only_concurrent_questions_in_the_same_chat() {
+        let first = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let guard = lock_session(first.path()).unwrap();
+        assert!(lock_session(first.path())
+            .unwrap_err()
+            .contains("already answering"));
+        let _other_guard = lock_session(other.path()).unwrap();
+        // A child between fork and exec holds a duplicate of the open file.
+        #[cfg(unix)]
+        let _inherited_descriptor = guard.0.try_clone().unwrap();
+        drop(guard);
+        let _retry = lock_session(first.path()).unwrap();
+    }
+
+    #[test]
+    fn chat_transcript_appends_both_messages_under_lock() {
+        let chat = tempfile::tempdir().unwrap();
+        let context = json!({"pr": 12});
+        let runtime = json!({"provider": "test"});
+        append(chat.path(), "user", "question", &context, &Value::Null).unwrap();
+        append(chat.path(), "assistant", "answer", &context, &runtime).unwrap();
+        let transcript = fs::read_to_string(chat.path().join("conversation.jsonl")).unwrap();
+        let rows: Vec<Value> = transcript
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                json!({"role":"user","text":"question","context":context,"runtime":null}),
+                json!({"role":"assistant","text":"answer","context":context,"runtime":runtime}),
+            ]
+        );
+    }
+
     #[test]
     fn excludes_external_tools_and_rereads_configured_defaults() {
         let settings = json!({"defaultProvider":"test","defaultModel":"sample","defaultThinkingLevel":"low","modelThinkingLevels":{"test/sample":"high"}});
@@ -440,11 +490,53 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod rpc_tests {
     use super::*;
     use std::cell::RefCell;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    fn install_pi_fixture(bin: &Path) {
+        #[cfg(unix)]
+        let script = bin.join("pi");
+        #[cfg(windows)]
+        let script = {
+            // Exercise the same npm entry-point discovery as an installed Pi.
+            let package = bin.join("node_modules/@earendil-works/pi-coding-agent");
+            fs::create_dir_all(&package).unwrap();
+            fs::write(package.join("package.json"), r#"{"bin":{"pi":"pi.cjs"}}"#).unwrap();
+            fs::write(bin.join("pi.cmd"), "@exit /b 1\r\n").unwrap();
+            package.join("pi.cjs")
+        };
+        fs::write(&script, r#"#!/usr/bin/env node
+const fs = require('node:fs');
+const lines = require('node:readline').createInterface({ input: process.stdin });
+const session = process.argv[process.argv.indexOf('--session') + 1];
+const emit = event => console.log(JSON.stringify(event));
+lines.on('line', line => {
+  const request = JSON.parse(line);
+  if (request.type === 'get_state') {
+    emit({ type: 'response', id: request.id, success: true,
+      data: { model: { id: 'configured', provider: 'test' }, thinkingLevel: 'high' } });
+    return;
+  }
+  if (request.type !== 'prompt' || !request.message.includes('some/file')) process.exit(3);
+  const question = request.message.split('\nQuestion:\n').pop();
+  const previous = fs.existsSync(session) ? fs.readFileSync(session, 'utf8') : '';
+  fs.appendFileSync(session, question + '\n');
+  const answer = question === 'retry' && previous === 'explain\ncancel\n' ? 'welcome back π' : 'hello π';
+  emit({ type: 'response', command: 'prompt', success: true });
+  emit({ type: 'tool_execution_start', toolName: 'read' });
+  emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: answer } });
+  if (question === 'cancel') return;
+  emit({ type: 'message_end', message: { role: 'assistant', provider: 'test', model: 'actual' } });
+  emit({ type: 'agent_settled' });
+});
+"#).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
 
     #[test]
     fn session_history_matches_the_stream_and_survives_errors_and_restart() {
@@ -497,6 +589,15 @@ mod rpc_tests {
             let messages = history(scope).unwrap();
             assert_eq!(messages.len(), 4);
             assert!(str_field(&messages[3], "text").contains("[Incomplete] Stopped."));
+            cancel.store(false, Ordering::Relaxed);
+            ask(scope, &root, &context, "retry", &cancel, |event| {
+                if let Event::Finished(result) = event {
+                    result.unwrap();
+                }
+            });
+            let messages = history(scope).unwrap();
+            assert_eq!(messages.len(), 6);
+            assert_eq!(messages[5]["text"], "welcome back π");
             return;
         }
         // Isolate PATH and state in a subprocess. Other tests can run concurrently.
@@ -527,20 +628,7 @@ mod rpc_tests {
             .status()
             .unwrap()
             .success());
-        let script = bin.join("pi");
-        fs::write(&script,r#"#!/bin/sh
-IFS= read -r req || exit 1
-case "$req" in *get_state*) ;; *) exit 2;; esac
-echo '{"type":"response","id":"runtime","success":true,"data":{"model":{"id":"configured","provider":"test"},"thinkingLevel":"high"}}'
-IFS= read -r req || exit 1
-case "$req" in *some/file*Question:*) ;; *) exit 3;; esac
-echo '{"type":"response","command":"prompt","success":true}'
-echo '{"type":"tool_execution_start","toolName":"read"}'
-echo '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hello π"}}'
-echo '{"type":"message_end","message":{"role":"assistant","provider":"test","model":"actual"}}'
-echo '{"type":"agent_settled"}'
-"#).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        install_pi_fixture(&bin);
         let path = std::env::join_paths(
             std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )

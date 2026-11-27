@@ -54,6 +54,7 @@ pub struct App {
     sidebar: OnceCell<Sidebar>,
     help: RefCell<Option<gtk::Window>>,
     selection: RefCell<Option<(String, Option<Value>)>>,
+    authoring_pr: RefCell<Option<Value>>,
     head: RefCell<String>,
     board: RefCell<Option<Rc<Canvas>>>,
     cancel: RefCell<Option<Arc<AtomicBool>>>,
@@ -113,16 +114,18 @@ impl App {
         status.set_ellipsize(pango::EllipsizeMode::End);
         outer.pack_start(&status_row, false, false, 0);
         let actions = hbox(12);
-        let diff = button("Open diff map");
-        crate::theme::style(&diff, "primary");
         let flows = button("Review by flow");
+        crate::theme::style(&flows, "primary");
+        flows.set_can_default(true);
+        let diff = button("Open diff map");
+        diff.set_can_default(true);
         let use_pi = gtk::CheckButton::with_label("Use Pi");
         use_pi.set_active(true);
         use_pi.set_tooltip_text(Some("Author flows with your configured Pi model. Clear for deterministic rules."));
         let github =
             gtk::LinkButton::with_label("https://github.com/plancraft/plancraft", "View on GitHub");
-        actions.pack_start(&diff, false, false, 0);
         actions.pack_start(&flows, false, false, 0);
+        actions.pack_start(&diff, false, false, 0);
         actions.pack_start(&use_pi, false, false, 0);
         actions.pack_start(&github, false, false, 0);
         actions.set_no_show_all(true);
@@ -168,6 +171,7 @@ impl App {
             sidebar: OnceCell::new(),
             help: Default::default(),
             selection: Default::default(),
+            authoring_pr: Default::default(),
             head: Default::default(),
             board: Default::default(),
             cancel: Default::default(),
@@ -378,7 +382,11 @@ impl App {
             key::Down => "down",
             key::Left => "left",
             key::Right => "right",
-            key::v | key::V if board.active_file().is_some() => {
+            key::j | key::J | key::k | key::K if board.shows_box_graph() => {
+                board.navigate_step(matches!(keyval, key::j | key::J));
+                return true;
+            }
+            key::v | key::V if board.shows_box_graph() || board.active_file().is_some() => {
                 board.toggle_viewed();
                 return true;
             }
@@ -409,7 +417,11 @@ impl App {
         self.flows.set_sensitive(!self.refreshing.get());
         if let Some(side) = self.sidebar.get() {
             side.chat.set_sensitive(
-                !self.working.get() && !self.refreshing.get() && self.cancel.borrow().is_none(),
+                self.chatting.get()
+                    || self.authoring_pr.borrow().is_some()
+                    || (!self.working.get()
+                        && !self.refreshing.get()
+                        && self.cancel.borrow().is_none()),
             );
         }
     }
@@ -499,52 +511,62 @@ impl App {
         let heading = if by_flow { "Flow" } else { "Diff map" };
         self.status.set_text(&format!("Refreshing {heading}…"));
         let weak = Rc::downgrade(self);
+        let build_root = root.clone();
         let work = gio::spawn_blocking(move || -> backend::Result<_> {
             let metadata = if let Some(number) = pr.as_ref().and_then(|p| p["number"].as_u64()) {
-                backend::overview(&root, "", Some(&number.to_string()))?
+                backend::overview(&build_root, "", Some(&number.to_string()))?
             } else {
-                backend::branches(&root, true)?;
+                backend::branches(&build_root, true)?;
                 None
             };
             let review = backend::build(
-                &root,
+                &build_root,
                 &branch,
                 &base,
                 metadata.as_ref(),
                 &AtomicBool::new(false),
                 |_, _, _| {},
             )?;
-            let bundle = if by_flow && authored && !review.files.is_empty() {
-                Some(backend::authored::generate(&root, &review, &AtomicBool::new(false))?)
-            } else if by_flow && !review.files.is_empty() {
-                Some(backend::generate_flows(
-                    &root,
-                    &review.merge,
-                    &review.head,
-                    None,
-                )?)
-            } else {
-                None
-            };
-            Ok((branch, metadata, review, bundle))
+            Ok((branch, metadata, review))
         });
         glib::MainContext::default().spawn_local(async move {
-            let result = work
+            let prepared = work
                 .await
                 .unwrap_or_else(|_| Err("Refresh stopped unexpectedly.".into()));
             let Some(app) = weak.upgrade().filter(|app| !app.closed.get()) else {
                 return;
             };
+            let same_board = || {
+                app.map_visible()
+                    && app.board.borrow().as_ref()
+                        .is_some_and(|current| Rc::ptr_eq(current, &board))
+            };
+            let result = match prepared {
+                Ok((branch, metadata, review)) if same_board() => {
+                    if authored && !review.files.is_empty() {
+                        app.authoring_pr.replace(metadata.clone());
+                        app.sync_busy();
+                    }
+                    gio::spawn_blocking(move || {
+                        let bundle = review_bundle(
+                            &root, &review, by_flow, authored, &AtomicBool::new(false),
+                        )?;
+                        Ok((branch, metadata, review, bundle))
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err("Refresh stopped unexpectedly.".into()))
+                }
+                Ok((branch, metadata, review)) => Ok((branch, metadata, review, None)),
+                Err(e) => Err(e),
+            };
+            if app.closed.get() {
+                return;
+            }
+            app.authoring_pr.take();
             app.refreshing.set(false);
             app.refresh_button.set_label("Refresh");
             app.sync_busy();
-            if !app.map_visible()
-                || !app
-                    .board
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|current| Rc::ptr_eq(current, &board))
-            {
+            if !same_board() {
                 return;
             }
             match result {
@@ -622,7 +644,9 @@ impl App {
     }
 
     fn discard_map(&self) {
+        self.window.set_default(None::<&gtk::Widget>);
         self.views.set_visible_child_name("overview");
+        self.authoring_pr.take();
         self.head.take();
         if let Some(board) = self.board.take() {
             board.cancel_render();
@@ -830,18 +854,27 @@ impl App {
         self.use_pi.set_visible(metadata.is_some());
         self.github.set_visible(metadata.is_some());
         self.overview.show_all();
+        let primary = if metadata.is_some() {
+            self.diff.style_context().remove_class("primary");
+            &self.flows
+        } else {
+            crate::theme::style(&self.diff, "primary");
+            &self.diff
+        };
+        self.window.set_default(Some(primary));
+        primary.grab_focus();
     }
 
     fn refresh_files(&self) {
         clear(&self.file_list);
         let board = self.board.borrow();
         if let Some(board) = board.as_ref().filter(|_| self.map_visible()) {
-            let mut files = board.files().iter().collect::<Vec<_>>();
-            files.sort_by(|a, b| a.path.cmp(&b.path));
-            for file in files {
+            let mut files = board.files().iter().enumerate().collect::<Vec<_>>();
+            files.sort_by(|(_, a), (_, b)| a.path.cmp(&b.path));
+            for (index, file) in files {
                 let path = file.path.clone();
                 let name = label(
-                    &format!("{} {path}", if board.is_viewed(&path) { "✓" } else { "○" }),
+                    &format!("{} {path}", board.file_review_marker(index)),
                     &[],
                 );
                 name.set_ellipsize(pango::EllipsizeMode::Middle);
@@ -864,7 +897,7 @@ impl App {
     }
 
     fn build(self: &Rc<Self>, by_flow: bool) {
-        if self.cancel.borrow().is_some() || self.chatting.get() {
+        if self.refreshing.get() || self.cancel.borrow().is_some() || self.chatting.get() {
             return;
         }
         let Some((branch, pr)) = self.selection.borrow().clone() else {
@@ -882,6 +915,7 @@ impl App {
         let authored = by_flow && self.use_pi.is_active();
         enum Event {
             Step(usize, String, f64),
+            Authoring(Value),
             Done(backend::Result<(backend::Review, Option<Vec<u8>>)>),
         }
         let (tx, rx) = mpsc::channel();
@@ -890,20 +924,18 @@ impl App {
                 let _ = tx.send(Event::Step(i, s.to_owned(), f));
             });
             let result = result.and_then(|review| {
-                let bundle = if authored && !review.files.is_empty() {
-                    let _ = tx.send(Event::Step(2, "Loading or authoring flows with Pi…".into(), 0.));
-                    Some(backend::authored::generate(&root, &review, &cancel)?)
-                } else if by_flow && !review.files.is_empty() {
-                    let _ = tx.send(Event::Step(2, "Generating architectural flows…".into(), 0.));
-                    Some(backend::generate_flows(
-                        &root,
-                        &review.merge,
-                        &review.head,
-                        Some(&cancel),
-                    )?)
-                } else {
-                    None
-                };
+                if by_flow && !review.files.is_empty() {
+                    let message = if authored {
+                        if let Some(pr) = pr {
+                            let _ = tx.send(Event::Authoring(pr));
+                        }
+                        "Loading or authoring flows with Pi…"
+                    } else {
+                        "Generating architectural flows…"
+                    };
+                    let _ = tx.send(Event::Step(2, message.into(), 0.));
+                }
+                let bundle = review_bundle(&root, &review, by_flow, authored, &cancel)?;
                 Ok((review, bundle))
             });
             let _ = tx.send(Event::Done(result));
@@ -917,6 +949,12 @@ impl App {
                 loop {
                     match rx.try_recv() {
                         Ok(Event::Step(i,s,f)) => pending = Some((i,s,f)),
+                        Ok(Event::Authoring(pr)) => {
+                            if !app.cancelled() {
+                                app.authoring_pr.replace(Some(pr));
+                                app.sync_busy();
+                            }
+                        }
                         Ok(Event::Done(res)) => {
                             if let Some((i,s,f)) = pending { app.progress.update(i,&s,f); }
                             if app.cancelled() { app.build_failed("Review build cancelled.".into()); }
@@ -953,6 +991,7 @@ impl App {
     }
     fn build_failed(&self, message: String) {
         self.cancel.take();
+        self.authoring_pr.take();
         if let Some(board) = self.board.take() {
             board.cancel_render();
             self.views.remove(&board.widget);
@@ -996,10 +1035,12 @@ impl App {
             clone!(@weak app => move || {
                 if app.cancelled() || app.closed.get() { return; }
                 app.head.replace(review.head.clone());
+                app.authoring_pr.take();
                 app.views.set_visible_child_name("map");
                 app.refresh_files();
                 app.refresh_button.set_tooltip_text(Some("Reload this comparison from Git"));
                 app.diff.set_label("Back to overview");
+                crate::theme::style(&app.diff, "primary");
                 app.flows.hide();
                 app.use_pi.hide();
                 let msg = format!("{count} files · {} → {} · Diff map", short(&review.merge), short(&review.head));
@@ -1014,17 +1055,20 @@ impl App {
 
     fn context(&self) -> backend::Result<Value> {
         let selected = self.selection.borrow();
-        let pr = selected
-            .as_ref()
-            .and_then(|(_, pr)| pr.as_ref())
+        let authoring = self.authoring_pr.borrow();
+        let pr = authoring.as_ref()
+            .or_else(|| selected.as_ref().and_then(|(_, pr)| pr.as_ref()))
             .ok_or("Select a PR to open its own chat.")?;
-        let head = self.head.borrow();
-        if head.is_empty() || pr["headRefOid"].as_str() != Some(&head) {
+        let head = backend::str_field(pr, "headRefOid");
+        let displayed = self.head.borrow().as_str() == head;
+        if head.is_empty() || (!displayed && authoring.is_none()) {
             return Err("Open the diff map first so Pi can read the reviewed code.".into());
         }
         let board = self.board.borrow();
-        let selection = board.as_ref().and_then(|b| b.selection());
-        let file = board.as_ref().and_then(|b| match &selection {
+        // During generation the pinned PR is ready before its file cards are.
+        let board = board.as_ref().filter(|_| displayed);
+        let selection = board.and_then(|b| b.selection());
+        let file = board.and_then(|b| match &selection {
             Some(s) => b.files().iter().find(|f| f.path == s.path),
             None if self.map_visible() => b.active_file(),
             None => None,
@@ -1033,12 +1077,33 @@ impl App {
         let (text, truncated) = bounded(selected, 12000);
         let (diff, diff_truncated) = bounded(file.map_or("", |f| &f.patch), 50000);
         Ok(json!({
-            "pr":pr["number"],"url":pr["url"],"title":pr["title"],"head":head.as_str(),
+            "pr":pr["number"],"url":pr["url"],"title":pr["title"],"head":head,
             "description":bounded(pr["body"].as_str().unwrap_or(""),12000).0,
             "file":file.map(|f| &f.path),"diff":file.map(|_| diff),"diff_truncated":diff_truncated,
             "selection":text,"selection_truncated":truncated,
             "selection_diff_rows":selection.as_ref().map(|s| [s.first,s.last]),
         }))
+    }
+}
+
+fn review_bundle(
+    root: &Path,
+    review: &backend::Review,
+    by_flow: bool,
+    authored: bool,
+    cancel: &AtomicBool,
+) -> backend::Result<Option<Vec<u8>>> {
+    if !by_flow || review.files.is_empty() {
+        return Ok(None);
+    }
+    if authored {
+        let bundle = backend::authored::generate(root, review, cancel)?;
+        if let Err(e) = Canvas::restore_earlier_box_approvals(root, review, cancel) {
+            eprintln!("Could not restore earlier box approvals: {e}");
+        }
+        Ok(Some(bundle))
+    } else {
+        backend::generate_flows(root, &review.merge, &review.head, Some(cancel)).map(Some)
     }
 }
 

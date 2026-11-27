@@ -13,6 +13,8 @@ struct Fixture {
 
 fn git(root: &Path, args: &[&str]) -> String {
     let mut command = Command::new("git");
+    #[cfg(windows)]
+    hide_console(&mut command);
     for (name, _) in env::vars_os() {
         if name.to_string_lossy().starts_with("GIT_") {
             command.env_remove(name);
@@ -136,6 +138,15 @@ fn branch_comparison_preserves_literal_paths_renames_and_file_commits() {
     assert_eq!(git(&f.clone, &["rev-parse", "HEAD"]), head);
     assert_eq!(git(&f.clone, &["branch", "--show-current"]), "");
     assert_eq!(git(&f.source, &["branch", "--show-current"]), "topic");
+    git(&f.clone, &["checkout", "--detach", &f.initial]);
+    let replay = historical_patches(&f.clone, &review.merge, &review.head, &AtomicBool::new(false)).unwrap();
+    assert_eq!(replay.len(), review.files.len());
+    for (old, original) in replay.iter().zip(&review.files) {
+        assert_eq!(old.path, original.path);
+        assert_eq!(old.patch, original.patch);
+        assert_eq!(old.file_commit, original.file_commit);
+    }
+    assert_eq!(git(&f.clone, &["rev-parse", "HEAD"]), f.initial);
 }
 
 #[test]
