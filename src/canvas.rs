@@ -1,5 +1,6 @@
 //! A native GTK layout keeps text selectable and lets the scrolled window
 //! handle accelerated, two-axis touchpad movement without rebuilding cards.
+mod inbox;
 mod input;
 mod model;
 mod pan;
@@ -66,6 +67,7 @@ pub struct Canvas {
     search_count: gtk::Label,
 
     flow: RefCell<Option<review_flow::ReviewFlow>>,
+    inbox: std::cell::OnceCell<Rc<inbox::Inbox>>,
     files: Vec<FilePatch>,
     patches: Vec<PatchText>,
     expanded_diffs: RefCell<HashSet<usize>>,
@@ -298,6 +300,7 @@ impl Canvas {
             search_entry,
             search_count,
             flow: RefCell::new(flow),
+            inbox: Default::default(),
             files,
             patches,
             natural_sizes,
@@ -438,6 +441,10 @@ impl Canvas {
         canvas.bind_zoom_preview();
         canvas.bind_key_pan();
         canvas.pinch.replace(Some(input::pinch(&canvas)));
+        if canvas.shows_flow() {
+            let inbox = inbox::Inbox::mount(&canvas);
+            let _ = canvas.inbox.set(inbox);
+        }
         Ok(canvas)
     }
 
@@ -459,6 +466,13 @@ impl Canvas {
         self.changed.replace(Some(Box::new(callback)));
     }
     pub fn toggle_viewed(self: &Rc<Self>) {
+        if self.inbox.get().is_some() {
+            if let Some(i) = self.active.get() {
+                let value = !self.viewed.borrow().contains(&i);
+                self.apply_viewed(i, value);
+            }
+            return;
+        }
         // Resolve the active file at dispatch. A previous V or arrow in this
         // same burst may have advanced to a different card.
         self.after_zoom(|c| {
@@ -477,6 +491,18 @@ impl Canvas {
                 .set_text(&format!("Could not save viewed marker: {e}"));
             eprintln!("Could not save viewed marker: {e}");
             self.update_location();
+            return;
+        }
+        if let Some(inbox) = self.inbox.get() {
+            if value {
+                self.viewed.borrow_mut().insert(i);
+            } else {
+                self.viewed.borrow_mut().remove(&i);
+            }
+            inbox.rebuild(Some(i));
+            if let Some(callback) = &*self.changed.borrow() {
+                callback();
+            }
             return;
         }
         let next = if value {
@@ -571,6 +597,10 @@ impl Canvas {
         self.updating.set(false);
     }
     pub fn open_search(&self) {
+        if let Some(inbox) = self.inbox.get() {
+            inbox.focus_search();
+            return;
+        }
         self.search_bar.set_no_show_all(false);
         self.search_bar.show_all();
         self.search_entry.grab_focus();

@@ -477,6 +477,9 @@ impl Canvas {
         Layout::new(self, board.clone(), self.zoom.get())
     }
     pub fn render(self: &Rc<Self>) {
+        if self.inbox.get().is_some() {
+            return;
+        }
         let mut layout = self.start_render();
         while layout.draw_next(self).is_some() {}
         layout.finish(self);
@@ -487,6 +490,10 @@ impl Canvas {
         progress: impl Fn(usize, usize, &str) + 'static,
         done: impl FnOnce() + 'static,
     ) {
+        if self.inbox.get().is_some() {
+            glib::idle_add_local_once(done);
+            return;
+        }
         let mut layout = self.start_render();
         let mut done = Some(done);
         let weak = Rc::downgrade(self);
@@ -522,7 +529,7 @@ impl Canvas {
         Some((natural.width as f64, natural.height as f64))
     }
 
-    fn style_patch_tags(text: &gtk::TextView) {
+    pub(super) fn style_patch_tags(text: &gtk::TextView) {
         let table = text.buffer().unwrap().tag_table().unwrap();
         // GTK text tags store concrete RGBA values rather than symbolic CSS colors.
         if table
