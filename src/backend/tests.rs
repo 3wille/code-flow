@@ -13,6 +13,8 @@ struct Fixture {
 
 fn git(root: &Path, args: &[&str]) -> String {
     let mut command = Command::new("git");
+    #[cfg(windows)]
+    hide_console(&mut command);
     for (name, _) in env::vars_os() {
         if name.to_string_lossy().starts_with("GIT_") {
             command.env_remove(name);

@@ -183,6 +183,7 @@ fn send(writer: &mut impl Write, record: Value) -> Result<()> {
 struct Reply {
     text: String,
     runtime: Value,
+    last_assistant_start: usize,
 }
 
 fn rpc(
@@ -199,6 +200,7 @@ fn rpc(
     let Reply {
         text: answer,
         runtime,
+        last_assistant_start,
     } = reply;
     let stderr = File::create(dir.join("rpc-stderr.log")).map_err(|e| e.to_string())?;
     let mut cmd = command(&settings()?, &dir.join("session.jsonl"), instructions);
@@ -271,6 +273,9 @@ fn rpc(
                         && event["data"]["disposition"] == "handled" =>
                 {
                     break
+                }
+                "message_start" if event["message"]["role"] == "assistant" => {
+                    *last_assistant_start = answer.len();
                 }
                 "message_update" if event["assistantMessageEvent"]["type"] == "text_delta" => {
                     let delta = str_field(&event["assistantMessageEvent"], "delta");
@@ -360,7 +365,10 @@ pub(super) fn author(
     if reply.runtime["source"] != "used" {
         return Err("Pi returned no confirmed authoring model.".into());
     }
-    Ok((reply.text, reply.runtime))
+    // Pi can describe an inspection before reading source. Only the last
+    // assistant message is the authored JSON document.
+    let document = reply.text.split_off(reply.last_assistant_start);
+    Ok((document, reply.runtime))
 }
 
 pub fn ask(
@@ -400,6 +408,7 @@ pub fn ask(
         let Reply {
             text: mut answer,
             runtime,
+            ..
         } = reply;
         match &result {
             Err(e) => {

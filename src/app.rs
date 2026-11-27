@@ -378,7 +378,11 @@ impl App {
             key::Down => "down",
             key::Left => "left",
             key::Right => "right",
-            key::v | key::V if board.active_file().is_some() => {
+            key::j | key::J | key::k | key::K if board.shows_box_graph() => {
+                board.navigate_step(matches!(keyval, key::j | key::J));
+                return true;
+            }
+            key::v | key::V if board.shows_box_graph() || board.active_file().is_some() => {
                 board.toggle_viewed();
                 return true;
             }
@@ -836,12 +840,12 @@ impl App {
         clear(&self.file_list);
         let board = self.board.borrow();
         if let Some(board) = board.as_ref().filter(|_| self.map_visible()) {
-            let mut files = board.files().iter().collect::<Vec<_>>();
-            files.sort_by(|a, b| a.path.cmp(&b.path));
-            for file in files {
+            let mut files = board.files().iter().enumerate().collect::<Vec<_>>();
+            files.sort_by(|(_, a), (_, b)| a.path.cmp(&b.path));
+            for (index, file) in files {
                 let path = file.path.clone();
                 let name = label(
-                    &format!("{} {path}", if board.is_viewed(&path) { "✓" } else { "○" }),
+                    &format!("{} {path}", board.file_review_marker(index)),
                     &[],
                 );
                 name.set_ellipsize(pango::EllipsizeMode::Middle);
