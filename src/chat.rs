@@ -230,6 +230,9 @@ struct Chat {
     history: RefCell<Vec<Value>>,
     reply: RefCell<Option<Card>>,
 }
+
+const MODEL_HINT: &str = "Model / effort: checked when sending";
+
 impl Chat {
     fn new(
         root: PathBuf,
@@ -245,7 +248,7 @@ impl Chat {
         copy.set_tooltip_text(Some("Copy this chat as plain text"));
         heading.pack_end(&copy, false, false, 0);
         panel.pack_start(&heading, false, false, 0);
-        let model = label("Model / effort: checked when sending", &["muted"]);
+        let model = label(MODEL_HINT, &["muted"]);
         model.set_ellipsize(pango::EllipsizeMode::Middle);
         panel.pack_start(&model, false, false, 0);
         let context_label = label("Select a PR, then open its diff map.", &[]);
@@ -341,7 +344,8 @@ impl Chat {
     fn configure(&self, number: Option<u64>, history: Vec<Value>) {
         self.number.set(number);
         self.reply.replace(None);
-        self.model.set_text("Model / effort: checked when sending");
+        self.model.set_text(MODEL_HINT);
+        self.model.set_tooltip_text(None);
         clear(&self.messages);
         for item in &history {
             let anchor = str_field(&item["context"], "head")
@@ -436,9 +440,9 @@ impl Chat {
             }
         };
         self.preview();
-        self.input.set_text("");
         self.set_busy(true);
-        self.model.set_text("Checking model and effort…");
+        self.model.set_text(MODEL_HINT);
+        self.model.set_tooltip_text(None);
         self.status.set_text("Connecting to Pi…");
         self.reply.replace(None);
         self.cancel.store(false, Ordering::Relaxed);
@@ -464,6 +468,8 @@ impl Chat {
             for event in rx.try_iter() {
                 match event {
                     pi::Event::User => {
+                        // The worker has recorded the question. Until then it is a retryable draft.
+                        obj.input.set_text("");
                         let head = str_field(&context, "head")
                             .chars()
                             .take(10)

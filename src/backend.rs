@@ -162,6 +162,29 @@ struct Clone<'a> {
     cancel: Option<&'a AtomicBool>,
 }
 
+fn try_file_lock(path: &Path, exclusive: bool, busy_message: &str) -> Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+    let result = if exclusive {
+        fs2::FileExt::try_lock_exclusive(&file)
+    } else {
+        fs2::FileExt::try_lock_shared(&file)
+    };
+    result.map_err(|e| {
+        if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
+            busy_message.to_owned()
+        } else {
+            format!("Could not lock {}: {e}", path.display())
+        }
+    })?;
+    Ok(file)
+}
+
 impl<'a> Clone<'a> {
     fn open(root: &Path, cancel: Option<&'a AtomicBool>) -> Result<Self> {
         let root = root
@@ -187,21 +210,11 @@ impl<'a> Clone<'a> {
     }
 
     fn review_lock(&self, exclusive: bool) -> Result<fs::File> {
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.root.join(".git/code-flow-review.lock"))
-            .map_err(|e| e.to_string())?;
-        let locked = if exclusive {
-            fs2::FileExt::try_lock_exclusive(&file)
-        } else {
-            fs2::FileExt::try_lock_shared(&file)
-        };
-        locked
-            .map_err(|_| "The review checkout is busy in another Code Flow window.".to_owned())?;
-        Ok(file)
+        try_file_lock(
+            &self.root.join(".git/code-flow-review.lock"),
+            exclusive,
+            "The review checkout is busy in another Code Flow window.",
+        )
     }
 
     fn git(&self, args: &[&str]) -> Result<Vec<u8>> {

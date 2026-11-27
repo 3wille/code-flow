@@ -66,11 +66,25 @@ The review build checks for local changes and in-progress Git operations before 
 
 ### Review a PR by flow
 
-Enter the PR number and choose **Review by flow**. With **Use Pi** selected (the default), Code Flow uses your Pi provider, model and thinking level to trace the pinned comparison in the review clone. Pi receives the changed-file list and patch excerpts and can read the checkout. A bundled adaptation of the Plancraft Flowgen authoring instructions asks it to follow triggers, decisions and outcomes. Code Flow places each patch once, links shared files under **Related diffs**, and lists uncovered paths in **Unassigned changes**. The author credit records the answering model. Reopening the same comparison reuses the local result; refreshing after a new push authors the new comparison. To export this version, run `code-flow --pi-pr-flows PR_NUMBER`.
+Enter the PR number and choose **Review by flow**. With **Use Pi** selected, Code Flow asks your configured Pi provider, model and thinking level to trace the pinned comparison in the separate review clone. The result uses Flowgen's diagram structure. A short sentence above each box explains the operation’s role in the flow. Inside the box, each statement links to its source line. The app verifies each statement against the Git revision before saving the review. Opening the same comparison reuses it. A new PR head gets a new review. To export it, run `code-flow --pi-pr-flows PR_NUMBER`.
 
-Read an authored flow from the top left. Steps advance to the right and called methods sit below their caller. **↓ From 4** at a method identifies step 4 as its caller and gives the condition or data passed. **↑ To 4** describes the result. Turn on **Show all connections** to trace the full call and return paths. **Next →** advances the top-level review order. Each step previews the implementation diff around its first edit. Supporting changes start collapsed underneath it. **Expand diff** opens the full patch in place, and searching for a hidden change reveals the matching line. **Related diffs** jumps to files shared with another step.
+Start at the upper left. Follow the main sequence to the right and calls down into their implementations. Click a statement to open its snippet. The arrows show which data, condition or result crosses between operations. A statement can also show unchanged source for context. Use the detail pane’s picker to inspect an attached test, contract or translation.
 
-Clear **Use Pi** for the deterministic rules view. Steps from a tracked Flowgen definition can carry its call hierarchy. Plain rules appear in horizontal review order. Both views support the same diff navigation and Viewed state. **Back to folders** switches layouts.
+Use **← / →** to move between boxes at the same level or follow a handoff. **↓** enters a called box and **↑** returns to its caller. Within a box, **J / K** inspect the next or previous step. You can also click a box heading or a specific step.
+
+When Flowgen identifies the statement behind a connection, its destination appears on that step with an outgoing arrow. Hover the step to trace all its connections, or hover a destination to trace just that route. Click the destination to jump to its box. A case can lead to several calls. Connections authored for a whole box keep their box-level arrows.
+
+Press **V** to approve the selected box. Its header shows the checkmark and the flow toolbar counts approved boxes. Press **V** again to undo. A box credits the changed lines represented by its steps in its source file. Overlapping lines count once toward the file. Linked tests, translations and other evidence can be opened and reviewed separately.
+
+Choose **Review file changes** to read the remaining edits in a file. **Approve shown changes** covers the displayed excerpt, and **Next unreviewed** finds the next one. **Changed files** also opens files without a step in the diagram. A file reaches **Viewed** when all its changes are covered. Progress is saved locally. Earlier file and snippet approvals carry forward, and boxes get a checkmark when you explicitly approve them.
+
+Clear **Use Pi** for the deterministic rules view. Tracked Flowgen diagrams with source anchors use the same interactive graph. Legacy exports and plain rules retain their file-based layout. **Back to folders** opens the folder map.
+
+To use an existing PNG's Flowgen definition in an exported PR review, run the following from the Code Flow source checkout. Pass the exact title of the flow to update. Open the result with **Import flow JSON** from the folder diff map.
+
+```sh
+node flowgen/attach-diagram.mjs /path/to/review-clone review.json "Connect a workspace" connect.flow.json > connected-review.json
+```
 
 To generate the deterministic rules JSON from a terminal or CI, use the configured separate review clone and GitHub CLI credentials:
 
@@ -97,7 +111,7 @@ Flowgen also reads committed `*.flow.json` under `flows/`, `.flowgen/`, and `.cu
 
 ## Ask Pi and local state
 
-Each PR has a separate chat. Open its map before asking a question. Each message records the reviewed commit, file, patch and selected rows. The panel displays the configured model and effort, then the model that answered. Read-only tool access includes `read`, `grep`, `find` and `ls`. Pi reads the local checkout under your account’s filesystem permissions.
+Each PR has a separate chat. Once Code Flow has checked out the reviewed commit, you can ask about the PR while Flowgen builds its diagram. After the map opens, selecting a file or diff rows attaches that context to your next question. Each message records the reviewed commit. The panel displays the configured model and effort, then the model that answered. Read-only tool access includes `read`, `grep`, `find` and `ls`. Pi reads the local checkout under your account’s filesystem permissions.
 
 Code Flow reuses the existing notes, viewed markers, hidden discussions, recent selections and chat history under `$XDG_STATE_HOME/code-flow`, defaulting to `~/.local/state/code-flow`. A conversation lock protects each Pi session, and the checkout HEAD is checked before and after a response. Stop cancels a request. The deadline is 110 seconds. A per-session log under the system temporary directory’s `code-flow-logs` folder captures errors from desktop launches.
 
