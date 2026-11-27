@@ -3,6 +3,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::HashSet, fs, io::Write, path::Path, sync::atomic::AtomicBool};
 
+pub const CACHE_FOLDER: &str = "authored-flows-v4";
+
 #[derive(Deserialize)]
 struct Draft {
     flows: Vec<Group>,
@@ -107,10 +109,68 @@ fn assemble(draft: Draft, paths: &[&str]) -> Result<Vec<Value>> {
     Ok(flows)
 }
 
+fn resolve_authored(repo: &Clone<'_>, review: &Review, raw: &Value) -> Result<Vec<Value>> {
+    let paths: Vec<_> = review.files.iter().map(|f| f.path.as_str()).collect();
+    // Older Pi integrations can still return the review-step format. A graph
+    // with missing or incorrect anchors must not silently become a legacy view.
+    if raw["flows"].as_array().is_some_and(|groups| {
+        groups.iter().all(|group| {
+            group["steps"].as_array().is_some_and(|steps| {
+                steps.iter().all(|s| {
+                    s.get("files").is_some() && s.get("id").is_none() && s.get("anchors").is_none()
+                })
+            })
+        })
+    }) {
+        return assemble(
+            serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?,
+            &paths,
+        );
+    }
+    let renames: Vec<_> = review
+        .files
+        .iter()
+        .filter(|f| f.old_path != f.path)
+        .map(|f| (&f.path, &f.old_path))
+        .collect();
+    let mut input = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+    serde_json::to_writer(
+        &mut input,
+        &json!({"draft":raw["flows"],"manifest":paths,"renames":renames}),
+    )
+    .map_err(|e| e.to_string())?;
+    input.flush().map_err(|e| e.to_string())?;
+    let script = concat!(
+        include_str!("../../flowgen/automatic.mjs"),
+        r#"
+import {readFileSync} from 'node:fs'
+const [path, merge, head] = process.argv.slice(1)
+const {draft, manifest, renames} = JSON.parse(readFileSync(path, 'utf8'))
+const source = pinnedGraphSource('.', merge, head, new Map(renames))
+try { console.log(JSON.stringify(authoredGroups(draft, manifest, source))) }
+catch (e) { console.error('Invalid Flowgen trace: ' + e.message); process.exitCode = 1 }
+"#
+    );
+    let bytes = super::run(
+        &repo.root,
+        "node",
+        &[
+            "--input-type=module",
+            "-e",
+            script,
+            input.path().to_str().ok_or("Invalid temporary file path")?,
+            &review.merge,
+            &review.head,
+        ],
+        repo.cancel,
+    )?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
 pub fn generate(root: &Path, review: &Review, cancel: &AtomicBool) -> Result<Vec<u8>> {
     let repo = Clone::open(root, Some(cancel))?;
     let _guard = repo.review_lock(true)?;
-    let dir = state_dir().join("authored-flows-v3");
+    let dir = state_dir().join(CACHE_FOLDER);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let cache = dir.join(format!("{}-{}.json", review.merge, review.head));
     match fs::read(&cache) {
@@ -122,31 +182,37 @@ pub fn generate(root: &Path, review: &Review, cancel: &AtomicBool) -> Result<Vec
         return Err("Checkout changed. Reopen the review.".into());
     }
     repo.clean()?;
-    let paths: Vec<_> = review.files.iter().map(|f| f.path.as_str()).collect();
-    let excerpt = (150_000 / paths.len().max(1)).min(12000);
+    let excerpt = (150_000 / review.files.len().max(1)).min(12000);
     let files: Vec<_> = review.files.iter().enumerate().map(|(id, f)| json!({
         "id":id,"path":f.path,"status":f.status,"patch_excerpt":f.patch.chars().take(excerpt).collect::<String>()
     })).collect();
-    let snapshot = json!({"merge":review.merge,"head":review.head,"files":files});
-    let (text, runtime) = pi::author(
-        &repo,
-        &snapshot,
-        include_str!("../../flowgen/author.md"),
-        cancel,
-    ).map_err(|error| {
-        if error.contains("invalid_api_key") || error.contains("(401)") {
-            return "Pi authentication failed. Update the credential for your configured Pi provider, or clear Use Pi for a rules-only review.".to_owned();
+    let mut snapshot = json!({"merge":review.merge,"head":review.head,"files":files});
+    let (flows, runtime) = loop {
+        let (text, runtime) = pi::author(&repo, &snapshot, include_str!("../../flowgen/author.md"), cancel)
+            .map_err(|error| {
+                if error.contains("invalid_api_key") || error.contains("(401)") {
+                    return "Pi authentication failed. Update the credential for your configured Pi provider, or clear Use Pi for a rules-only review.".to_owned();
+                }
+                error
+            })?;
+        let trimmed = text.trim();
+        let body = trimmed
+            .strip_prefix("```json")
+            .and_then(|s| s.strip_suffix("```"))
+            .unwrap_or(trimmed);
+        let result = serde_json::from_str(body.trim())
+            .map_err(|e| format!("Invalid Flowgen JSON: {e}"))
+            .and_then(|draft| resolve_authored(&repo, review, &draft));
+        match result {
+            Ok(groups) => break (groups, runtime),
+            Err(error)
+                if error.starts_with("Invalid Flowgen") && snapshot.get("correction").is_none() =>
+            {
+                snapshot["correction"] = json!({"validation_error":error,"previous_draft":text});
+            }
+            Err(error) => return Err(error),
         }
-        error
-    })?;
-    let trimmed = text.trim();
-    let body = trimmed
-        .strip_prefix("```json")
-        .and_then(|s| s.strip_suffix("```"))
-        .unwrap_or(trimmed);
-    let draft = serde_json::from_str(body.trim())
-        .map_err(|e| format!("Invalid Flowgen response from Pi: {e}"))?;
-    let flows = assemble(draft, &paths)?;
+    };
     let bytes = serde_json::to_vec_pretty(&json!({"format":"flowgen-pr-review-v1","merge":review.merge,"head":review.head,"author":runtime,"flows":flows})).map_err(|e|e.to_string())?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
     tmp.write_all(&bytes).map_err(|e| e.to_string())?;
@@ -157,6 +223,58 @@ pub fn generate(root: &Path, review: &Review, cancel: &AtomicBool) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_graph_export_resolves_against_git_even_when_working_source_differs() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = Clone {
+            root: temp.path().to_owned(),
+            cancel: None,
+        };
+        repo.git(&["init", "-q"]).unwrap();
+        let source = repo.root.join("action.ts");
+        fs::write(&source, "function act() {\n  send();\n}\n").unwrap();
+        repo.git(&["add", "action.ts"]).unwrap();
+        repo.git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ])
+        .unwrap();
+        let head = repo.resolve("HEAD").unwrap();
+        let review = Review {
+            head: head.clone(),
+            merge: head,
+            scope: String::new(),
+            files: vec![crate::canvas::FilePatch {
+                path: "action.ts".into(),
+                old_path: "action.ts".into(),
+                status: "M".into(),
+                patch: String::new(),
+                file_commit: None,
+            }],
+        };
+        fs::write(source, "// working copy").unwrap();
+        let mut draft = json!({"flows":[{"title":"Submit","steps":[{"id":"Submit","file":"action.ts",
+            "sequence":0,"depth":0,"anchors":[{"text":"send();","kind":"call","show":"Send request"}]}],
+            "edges":[]}]});
+        let result = resolve_authored(&repo, &review, &draft).unwrap();
+        let anchor = &result[0]["graph"]["nodes"][0]["anchors"][0];
+        assert_eq!(anchor["line"], 2);
+        assert_eq!(anchor["source"], "  send();");
+        assert_eq!(result[0]["steps"][0]["files"], json!(["action.ts"]));
+        draft["flows"][0]["steps"][0]["anchors"][0]["text"] = json!("// working copy");
+        assert!(resolve_authored(&repo, &review, &draft)
+            .unwrap_err()
+            .contains("matched 0 lines"));
+    }
+
     #[test]
     fn lays_out_nested_calls_then_resumes_the_caller_level() {
         let steps = [
