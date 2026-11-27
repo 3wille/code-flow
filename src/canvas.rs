@@ -1,5 +1,6 @@
 //! A native GTK layout keeps text selectable and lets the scrolled window
 //! handle accelerated, two-axis touchpad movement without rebuilding cards.
+mod decision_review;
 mod input;
 mod model;
 mod pan;
@@ -66,6 +67,7 @@ pub struct Canvas {
     search_count: gtk::Label,
 
     flow: RefCell<Option<review_flow::ReviewFlow>>,
+    branches: RefCell<Option<Rc<decision_review::BranchReview>>>,
     files: Vec<FilePatch>,
     patches: Vec<PatchText>,
     expanded_diffs: RefCell<HashSet<usize>>,
@@ -298,6 +300,7 @@ impl Canvas {
             search_entry,
             search_count,
             flow: RefCell::new(flow),
+            branches: RefCell::default(),
             files,
             patches,
             natural_sizes,
@@ -438,6 +441,10 @@ impl Canvas {
         canvas.bind_zoom_preview();
         canvas.bind_key_pan();
         canvas.pinch.replace(Some(input::pinch(&canvas)));
+        if canvas.shows_flow() {
+            let branches = decision_review::BranchReview::attach(&canvas);
+            canvas.branches.replace(Some(branches));
+        }
         Ok(canvas)
     }
 

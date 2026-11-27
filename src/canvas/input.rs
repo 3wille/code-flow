@@ -190,6 +190,12 @@ impl Canvas {
     }
 
     pub fn jump_to_file(self: &Rc<Self>, path: &str) {
+        if let Some(branches) = self.branches.borrow().as_ref() {
+            if let Some(&file) = self.paths.get(path) {
+                branches.open(file);
+            }
+            return;
+        }
         let Some(&i) = self.paths.get(path) else {
             return;
         };
