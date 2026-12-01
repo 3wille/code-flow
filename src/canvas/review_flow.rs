@@ -324,23 +324,9 @@ impl ReviewFlow {
         patches: &[PatchText],
     ) -> Result<Self, String> {
         let mut flow = Self::parse(bytes, merge, head, paths)?;
-        flow.box_reviews = flow
-            .graphs
-            .iter()
-            .zip(&flow.titles)
-            .enumerate()
-            .map(|(index, (graph, title))| {
-                let Some(graph) = graph else {
-                    return Vec::new();
-                };
-                let flow_key = BoxReview::flow_key(title, index, graph);
-                graph
-                    .nodes
-                    .iter()
-                    .map(|node| BoxReview::new(&flow_key, node, files, patches, paths))
-                    .collect()
-            })
-            .collect();
+        flow.box_reviews = BoxReview::for_flows(
+            &flow.graphs, &flow.titles, files, patches, paths, merge, head,
+        );
         Ok(flow)
     }
 
@@ -449,6 +435,30 @@ impl ReviewFlow {
 }
 
 impl Canvas {
+    /// Older installations stored exact box keys. Rebuild that comparison's
+    /// catalog from its saved diagram and Git objects before opening a newer head.
+    pub fn restore_earlier_box_approvals(
+        root: &std::path::Path,
+        review: &crate::backend::Review,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
+        let current = super::Progress::open(&review.scope, &review.merge, &review.head)?;
+        let Some((merge, head)) = current.uncatalogued_comparison().map_err(|e| e.to_string())? else {
+            return Ok(());
+        };
+        let Some(bundle) = crate::backend::authored::cached_comparison(&merge, &head)? else {
+            return Ok(());
+        };
+        let files = crate::backend::historical_patches(root, &merge, &head, cancel)?;
+        let paths = files.iter().enumerate().map(|(i, f)| (f.path.clone(), i)).collect();
+        let patches = files.iter().map(|f| super::patch_text(&f.patch)).collect::<Vec<_>>();
+        let flow = ReviewFlow::load(&bundle, &merge, &head, &paths, &files, &patches)?;
+        super::Progress::open(&review.scope, &merge, &head)?
+            .reconcile_boxes(&flow.box_reviews, &files)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub(super) fn toggle_review_flow(
         self: &Rc<Self>,
         button: &gtk::Button,

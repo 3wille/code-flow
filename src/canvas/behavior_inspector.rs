@@ -6,6 +6,8 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 
+mod revision;
+
 struct Target {
     path: String,
     label: String,
@@ -38,6 +40,7 @@ pub(super) struct BehaviorInspector {
     title: gtk::Label,
     picker: gtk::ComboBoxText,
     location: gtk::Label,
+    since: gtk::ToggleButton,
     full: gtk::ToggleButton,
     approve: gtk::Button,
     progress: gtk::Label,
@@ -46,6 +49,7 @@ pub(super) struct BehaviorInspector {
     text: gtk::TextView,
     targets: RefCell<Vec<Target>>,
     step_title: RefCell<Option<String>>,
+    box_index: Cell<Option<usize>>,
     // A navigation target in the file's patch, independent of its Flowgen anchor.
     change_row: Cell<Option<usize>>,
     excerpt: RefCell<Option<Range<usize>>>,
@@ -74,6 +78,9 @@ impl BehaviorInspector {
             }
         }
         header.pack_start(&picker, false, false, 0);
+        let since = gtk::ToggleButton::with_label("Since your review");
+        since.set_tooltip_text(Some("Compare this box with its previous review"));
+        header.pack_start(&since, false, false, 0);
         let full = gtk::ToggleButton::with_label("Full file diff");
         header.pack_start(&full, false, false, 0);
         let close = button("Close detail");
@@ -120,6 +127,7 @@ impl BehaviorInspector {
             title,
             picker,
             location,
+            since,
             full,
             approve,
             progress,
@@ -128,6 +136,7 @@ impl BehaviorInspector {
             text,
             targets: RefCell::default(),
             step_title: RefCell::default(),
+            box_index: Cell::new(None),
             change_row: Cell::new(None),
             excerpt: RefCell::default(),
             updating: Cell::new(false),
@@ -135,11 +144,24 @@ impl BehaviorInspector {
         });
         pane.picker
             .connect_changed(glib::clone!(@weak pane => move |_| {
-                if !pane.updating.get() { pane.render(true); }
+                if !pane.updating.replace(true) {
+                    pane.since.set_active(false);
+                    pane.render(true);
+                }
             }));
         pane.full
             .connect_toggled(glib::clone!(@weak pane => move |_| {
-                if !pane.updating.get() { pane.render(false); }
+                if !pane.updating.replace(true) {
+                    pane.since.set_active(false);
+                    pane.render(false);
+                }
+            }));
+        pane.since
+            .connect_toggled(glib::clone!(@weak pane => move |_| {
+                if !pane.updating.replace(true) {
+                    pane.picker.set_active(Some(0));
+                    pane.render(true);
+                }
             }));
         pane.approve
             .connect_clicked(glib::clone!(@weak pane => move |_| {
@@ -158,6 +180,7 @@ impl BehaviorInspector {
                 if let Some(row) = pane.next_destination(&c, i) {
                     pane.change_row.set(Some(row));
                     pane.updating.set(true);
+                    pane.since.set_active(false);
                     pane.full.set_active(false);
                     pane.render(false);
                 }
@@ -194,7 +217,7 @@ impl BehaviorInspector {
         pane
     }
 
-    pub(super) fn open(&self, node: &GraphNode, anchor: usize) {
+    pub(super) fn open(&self, index: usize, node: &GraphNode, anchor: usize) {
         let Some(a) = node.anchors.get(anchor) else {
             return;
         };
@@ -226,6 +249,7 @@ impl BehaviorInspector {
             previous: None,
             following: None,
         }));
+        self.box_index.set(Some(index));
         self.show(Some(&a.show), targets);
     }
 
@@ -234,6 +258,7 @@ impl BehaviorInspector {
             return;
         };
         let file = &c.files[index];
+        self.box_index.set(None);
         self.show(
             None,
             vec![Target {
@@ -250,6 +275,7 @@ impl BehaviorInspector {
 
     fn show(&self, title: Option<&str>, targets: Vec<Target>) {
         self.updating.set(true);
+        self.since.set_active(false);
         self.step_title.replace(title.map(str::to_owned));
         self.picker.remove_all();
         for target in &targets {
@@ -270,6 +296,16 @@ impl BehaviorInspector {
         self.picker.set_active(Some(0));
         self.widget.show();
         self.render(true);
+    }
+
+    pub(super) fn show_revision(&self) {
+        if self.since.is_visible() {
+            self.since.set_active(true);
+        }
+    }
+
+    pub(super) fn showing_revision(&self) -> bool {
+        self.widget.is_visible() && self.since.is_visible() && self.since.is_active()
     }
 
     pub(super) fn close(&self) {
@@ -398,6 +434,10 @@ impl BehaviorInspector {
             self.change_row.set(first);
         }
         let change_row = self.change_row.get();
+        if self.render_revision(&c) {
+            self.finish_render(&c);
+            return;
+        }
         let name = target.path.rsplit('/').next().unwrap_or(&target.path);
         let title = if change_row.is_some() {
             format!("File changes · {name}")
@@ -498,11 +538,80 @@ impl BehaviorInspector {
                 _ => buffer.set_text("No file diff for this source."),
             },
         }
+        self.finish_render(&c);
+    }
+
+    fn finish_render(&self, c: &Canvas) {
         self.sync_viewed();
         self.updating.set(false);
         if let Some(g) = c.behavior() {
-            g.sync_navigation(&c);
+            g.sync_navigation(c);
         }
+    }
+
+    fn render_revision(&self, c: &Canvas) -> bool {
+        let flow = c.flow.borrow();
+        let group = c.graph_group.get();
+        let box_revision = self.box_index.get().and_then(|index| {
+            let flow = flow.as_ref()?;
+            let b = flow.box_reviews.get(group)?.get(index)?;
+            let reason = c.box_changes.reasons.get(&b.key)?;
+            let node = flow.graphs.get(group)?.as_ref()?.nodes.get(index)?;
+            Some((node, b, reason))
+        });
+        self.since.set_visible(box_revision.is_some());
+        let Some((node, b, reason)) = box_revision.filter(|_| self.showing_revision()) else {
+            return false;
+        };
+        use super::progress::BoxChange;
+        let previous = c.box_changes.previous.get(&b.key);
+        let baseline = previous
+            .map(|p| p.head.as_str())
+            .or(c.box_changes.since_head.as_deref());
+        let info = match reason {
+            BoxChange::Changed => "Changed since your review",
+            BoxChange::New => "New box since your review",
+            BoxChange::Unmatched => "Couldn’t match this box to the previous review",
+        };
+        self.title.set_text(&display_text(&node.title));
+        self.title
+            .set_tooltip_text(Some(&display_text(&node.title)));
+        let location = match baseline {
+            Some(head) => format!(
+                "{info} · {} · {}",
+                head.chars().take(10).collect::<String>(),
+                node.file
+            ),
+            None => format!("{info} · {}", node.file),
+        };
+        self.location.set_text(&display_text(&location));
+        self.excerpt.take();
+        self.diff_rows.take();
+        let buffer = self.text.buffer().unwrap();
+        match (previous, b.source.as_deref()) {
+            (Some(old), Some(current)) if old.source != current => {
+                let raw = revision::source_changes(&old.source, current);
+                let patch = super::model::patch_text(&raw);
+                set_patch(&buffer, &patch, &patch.content, 0);
+            }
+            (Some(_), Some(_)) => {
+                buffer.set_text("The source text matches your previous review. Check the connections and the PR diff for this box.");
+            }
+            (_, Some(source)) => {
+                buffer.set_text(&display_text(source));
+            }
+            _ => {
+                buffer.set_text("A source comparison is unavailable for this box. Select a step to inspect the current code.");
+            }
+        }
+        let detail = if previous.is_some() {
+            "Line numbers are relative to the saved source excerpts."
+        } else {
+            "Showing the current source when available."
+        };
+        self.location.set_tooltip_text(Some(&display_text(&format!("{location}\n{detail}"))));
+        self.scroll_to(&buffer.start_iter());
+        true
     }
 
     fn mark_line(&self, row: i32) {

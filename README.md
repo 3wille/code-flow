@@ -66,7 +66,7 @@ The review build checks for local changes and in-progress Git operations before 
 
 ### Review a PR by flow
 
-Enter the PR number and choose **Review by flow**. With **Use Pi** selected, Code Flow asks your configured Pi provider, model and thinking level to trace the pinned comparison in the separate review clone. The result uses Flowgen's diagram structure. A short sentence above each box explains the operation’s role in the flow. Inside the box, each statement links to its source line. The app verifies each statement against the Git revision before saving the review. Opening the same comparison reuses it. A new PR head gets a new review. To export it, run `code-flow --pi-pr-flows PR_NUMBER`.
+Enter the PR number. **Review by flow** is the first, blue action on the PR overview. Press Enter to open it, or choose **Open diff map** for the folder view. With **Use Pi** selected, Code Flow asks your configured Pi provider, model and thinking level to trace the pinned comparison in the separate review clone. The result uses Flowgen's diagram structure. A short sentence above each box explains the operation’s role in the flow. Inside the box, each statement links to its source line. The app verifies each statement against the Git revision before saving the review. Opening the same comparison reuses it. A new PR head gets a new diagram. To export it, run `code-flow --pi-pr-flows PR_NUMBER`.
 
 Start at the upper left. Follow the main sequence to the right and calls down into their implementations. Click a statement to open its snippet. The arrows show which data, condition or result crosses between operations. A statement can also show unchanged source for context. Use the detail pane’s picker to inspect an attached test, contract or translation.
 
@@ -77,6 +77,8 @@ When Flowgen identifies the statement behind a connection, its destination appea
 Press **V** to approve the selected box. Its header shows the checkmark and the flow toolbar counts approved boxes. Press **V** again to undo. A box credits the changed lines represented by its steps in its source file. Overlapping lines count once toward the file. Linked tests, translations and other evidence can be opened and reviewed separately.
 
 Choose **Review file changes** to read the remaining edits in a file. **Approve shown changes** covers the displayed excerpt, and **Next unreviewed** finds the next one. **Changed files** also opens files without a step in the diagram. A file reaches **Viewed** when all its changes are covered. Progress is saved locally. Earlier file and snippet approvals carry forward, and boxes get a checkmark when you explicitly approve them.
+
+After a push, **Refresh** keeps box approvals where Code Flow can match the reviewed operation, its source and its outgoing connections. **Review 2 changed boxes**, for example, takes you to the first pending box across all flows. **Since your review** shows the source edits since you last approved that box when both versions are available. Press **V** to approve it and the queue count drops. An approved caller can show **Called box changed**. Click it to inspect the callee. New boxes and uncertain matches stay open. For source where Code Flow cannot identify a declaration, it compares the whole file.
 
 Clear **Use Pi** for the deterministic rules view. Tracked Flowgen diagrams with source anchors use the same interactive graph. Legacy exports and plain rules retain their file-based layout. **Back to folders** opens the folder map.
 

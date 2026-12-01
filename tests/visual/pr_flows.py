@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -160,6 +161,98 @@ def check_drag_highlight(window, title):
     raise AssertionError("No visible diff text to drag across")
 
 
+def check_refresh_approvals(command):
+    with tempfile.TemporaryDirectory() as temp:
+        home = Path(temp)
+        env = prepare(home, trace=True)
+        (home / "state/code-flow/help-seen").touch()
+        (home / "state/code-flow/sidebar-hidden").touch()
+        nodes = ["Prepare review", "Prepare model", "Format name", "Confirm publication",
+                 "Publish request", "Publish document"]
+
+        def review(_):
+            Atspi.init()
+            window = until("review window", lambda: find(Atspi.get_desktop(0), "frame", MAIN))
+            xdo("windowfocus", window_id())
+
+            def control(role, name):
+                return until(name, lambda: find(window, role, name), timeout=18)
+
+            def press(name):
+                assert control("push button", name).do_action(0)
+
+            def checked(name):
+                return control("check box", "Approve box: " + name).get_state_set().contains(Atspi.StateType.CHECKED)
+
+            press("Pr · " + TITLE)
+            flow = control("push button", "Review by flow")
+            folder = control("push button", "Open diff map")
+            assert box(flow)[2] < box(folder)[0], "Review by flow should be the first action"
+            until("flow action missing its primary blue fill", lambda:
+                  any(color == (31, 111, 235) and count > 100 for count, color in
+                      pixels(MAIN).crop(box(flow)).getcolors(100000)))
+            destination = RESULTS / "pr_flows"
+            destination.mkdir(exist_ok=True, parents=True)
+            pixels(MAIN).save(destination / "overview-actions.png")
+            xdo("key", "Return")
+            control("label", "0 / 6 boxes approved")
+            for name in nodes:
+                assert control("check box", "Approve box: " + name).do_action(0)
+            control("label", "6 / 6 boxes approved")
+            # Model a reviewer upgrading between pushes. The old install saved
+            # the six exact box approvals and the cached flow, without a catalog.
+            with sqlite3.connect(home / "state/code-flow/review-progress.sqlite3") as db:
+                db.execute("DELETE FROM snapshot_boxes")
+                db.execute("DELETE FROM box_snapshots")
+
+            source = home / "source"
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=source, env=env, text=True).strip()
+
+            pr = json.loads((home / "pr.json").read_text())
+            git("switch", pr["headRefName"])
+            for file, anchor, guard in [
+                ("web", "  return prepareModel(document);", '  if (!document) throw Error("Missing document");'),
+                ("shared", "  return name.trim();", '  if (!name) return "";'),
+            ]:
+                path = source / PATHS[file]
+                code = path.read_text()
+                assert anchor in code
+                path.write_text(code.replace(anchor, guard + "\n" + anchor))
+            git("commit", "-am", "Guard two operations before their original calls")
+            git("update-ref", "refs/pull/42/head", "HEAD")
+            pr["headRefOid"] = git("rev-parse", "HEAD")
+            (home / "pr.json").write_text(json.dumps(pr))
+            (home / "flowgen-called").unlink()
+            press("Refresh")
+            control("label", "4 / 6 boxes approved")
+            assert [name for name in nodes if not checked(name)] == ["Prepare review", "Format name"]
+            def delta_has(needle):
+                def scan(node):
+                    if node.get_role_name() == "text":
+                        return (node.get_state_set().contains(Atspi.StateType.SHOWING)
+                                and needle in node.get_text(0, -1))
+                    return any(scan(child) for child in children(node) if child)
+                until("operation diff missing " + needle, lambda: scan(window))
+            press("Called box changed")
+            delta_has('if (!name) return ""')
+            assert checked("Prepare model")
+            press("Review 2 changed boxes")
+            delta = control("toggle button", "Since your review")
+            assert delta.get_state_set().contains(Atspi.StateType.CHECKED)
+            delta_has("Missing document")
+            pixels(MAIN).save(destination / "changed-boxes.png")
+            xdo("key", "v")
+            press("Review 1 changed box")
+            delta_has('if (!name) return ""')
+            xdo("key", "v")
+            control("label", "6 / 6 boxes approved")
+            until("last changed box still pending", lambda: not find(window, "push button", "Review 1 changed box"))
+            until("caller hint still present", lambda: not find(window, "push button", "Called box changed"))
+
+        exercise(command, env, review, None, failure_directory=home)
+
+
 def check_chat_during_authoring(command, env, home):
     gate = home / "hold-authoring"
     author_started = home / "flowgen-called"
@@ -224,6 +317,7 @@ def check_chat_during_authoring(command, env, home):
 
 
 def check_behavior_graph(command):
+    check_refresh_approvals(command)
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
         env = prepare(home, trace=True)

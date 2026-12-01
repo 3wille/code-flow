@@ -162,7 +162,14 @@ def frame_corner(image):
 
 
 def open_map():
-    click(85, 96)
+    if MODE in ("record-legacy", "check-legacy"):
+        click(85, 96)
+    else:
+        from navigation import Atspi, find, until
+        Atspi.init()
+        window = until("review window", lambda: find(Atspi.get_desktop(0), "frame", MAIN))
+        button = until("folder map action", lambda: find(window, "push button", "Open diff map"))
+        assert button.do_action(0)
     wait("the selected file's blue frame on the finished diff map",
          lambda: frame_corner(pixels(MAIN)))
 

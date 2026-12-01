@@ -6,9 +6,16 @@ use super::{
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+mod identity;
 
 pub(super) struct BoxReview {
     pub key: String,
+    /// Stable operation, independent of display names, coordinates or the PR head.
+    pub operation: String,
+    /// Flow entry and caller context for distinguishing repeated operations.
+    pub occurrence: String,
+    pub signature: Option<String>,
+    pub source: Option<String>,
     pub file: Option<usize>,
     /// Sorted, distinct changed diff rows represented by the box's own steps.
     pub rows: Vec<usize>,
@@ -83,6 +90,36 @@ mod tests {
 }
 
 impl BoxReview {
+    pub(super) fn for_flows(
+        graphs: &[Option<Graph>],
+        titles: &[String],
+        files: &[FilePatch],
+        patches: &[PatchText],
+        paths: &HashMap<String, usize>,
+        merge: &str,
+        head: &str,
+    ) -> Vec<Vec<Self>> {
+        let pinned = identity::load_sources(graphs, files, paths, merge, head);
+        graphs
+            .iter()
+            .zip(titles)
+            .enumerate()
+            .map(|(index, (graph, title))| {
+                let Some(graph) = graph else {
+                    return Vec::new();
+                };
+                let key = Self::flow_key(title, index, graph);
+                let mut boxes: Vec<_> = graph
+                    .nodes
+                    .iter()
+                    .map(|node| Self::new(&key, node, files, patches, paths))
+                    .collect();
+                identity::identify(graph, &mut boxes, &pinned, files, patches, merge, head);
+                boxes
+            })
+            .collect()
+    }
+
     /// Distinguish same-titled diagrams and imported variants with different
     /// connections between the same operations. Node and edge array order
     /// do not change which graph is being reviewed.
@@ -165,6 +202,14 @@ impl BoxReview {
         );
         let bytes = serde_json::to_vec(&identity).expect("box identity is primitive JSON data");
         let key = format!("{:x}", Sha256::digest(bytes));
-        Self { key, file, rows }
+        Self {
+            key,
+            file,
+            rows,
+            operation: String::new(),
+            occurrence: String::new(),
+            signature: None,
+            source: None,
+        }
     }
 }

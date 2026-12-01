@@ -422,7 +422,7 @@ pub fn ask(
     emit(Event::Finished(run));
 }
 
-fn lock_session(dir: &Path) -> Result<File> {
+fn lock_session(dir: &Path) -> Result<super::FileLock> {
     super::try_file_lock(
         &dir.join("session.lock"),
         true,
@@ -442,6 +442,9 @@ mod tests {
             .unwrap_err()
             .contains("already answering"));
         let _other_guard = lock_session(other.path()).unwrap();
+        // A child between fork and exec holds a duplicate of the open file.
+        #[cfg(unix)]
+        let _inherited_descriptor = guard.0.try_clone().unwrap();
         drop(guard);
         let _retry = lock_session(first.path()).unwrap();
     }

@@ -80,6 +80,7 @@ pub struct Canvas {
     progress: Progress,
     approved: RefCell<Vec<HashSet<usize>>>,
     approved_boxes: RefCell<HashSet<String>>,
+    box_changes: progress::BoxChanges,
     viewed: RefCell<HashSet<usize>>,
     open: Option<OpenFile>,
     changed: RefCell<Option<Box<dyn Fn()>>>,
@@ -123,11 +124,20 @@ impl Canvas {
         open: Option<OpenFile>,
     ) -> Result<Rc<Self>, String> {
         let progress = Progress::open(scope, merge, head)?;
+        let patches: Vec<_> = files.iter().map(|f| patch_text(&f.patch)).collect();
+        let paths = files.iter().enumerate().map(|(i, f)| (f.path.clone(), i)).collect();
+        let flow = bundle
+            .map(|bytes| {
+                review_flow::ReviewFlow::load(bytes, merge, head, &paths, &files, &patches)
+            })
+            .transpose()?;
+        let box_changes = match &flow {
+            Some(flow) => progress.reconcile_boxes(&flow.box_reviews, &files).map_err(|e| e.to_string())?,
+            None => progress::BoxChanges::default(),
+        };
         let approved_boxes = progress.approved_boxes().map_err(|e| e.to_string())?;
         let mut viewed = HashSet::new();
         let mut approved = Vec::with_capacity(files.len());
-        let patches: Vec<_> = files.iter().map(|f| patch_text(&f.patch)).collect();
-        let mut paths = HashMap::new();
         for (i, f) in files.iter().enumerate() {
             let all = patches[i].review_rows();
             let rows = progress.approved_rows(f, all).map_err(|e| e.to_string())?;
@@ -135,13 +145,7 @@ impl Canvas {
                 viewed.insert(i);
             }
             approved.push(rows);
-            paths.insert(f.path.clone(), i);
         }
-        let flow = bundle
-            .map(|bytes| {
-                review_flow::ReviewFlow::load(bytes, merge, head, &paths, &files, &patches)
-            })
-            .transpose()?;
         let widget = gtk::Box::new(V, 8);
         let tools = gtk::Box::new(H, 8);
         let zoom_out = gtk::Button::with_label("−");
@@ -330,6 +334,7 @@ impl Canvas {
             progress,
             approved: RefCell::new(approved),
             approved_boxes: RefCell::new(approved_boxes),
+            box_changes,
             viewed: RefCell::new(viewed),
             open,
             changed: RefCell::default(),

@@ -3,6 +3,9 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fmt::Write};
 
+mod revisions;
+pub(super) use revisions::{BoxChange, BoxChanges};
+
 pub(super) struct Progress {
     db: Connection,
     scope: String,
@@ -98,6 +101,7 @@ impl Progress {
             CREATE INDEX IF NOT EXISTS approved_boxes_by_file
                 ON approved_boxes(scope,merge_oid,head,path)",
         )?;
+        Self::migrate_box_snapshots(&tx)?;
         tx.commit()
     }
 
@@ -211,17 +215,14 @@ impl Progress {
         let file = item.file.map(|i| &files[i]);
         let digest = file.map(fingerprint);
         if approved {
-            let rows = serde_json::to_string(&item.rows)
-                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-            tx.execute("INSERT OR REPLACE INTO approved_boxes(scope,merge_oid,head,box_key,path,fingerprint,file_commit,approved_rows)
-                VALUES(?,?,?,?,?,?,?,?)", params![self.scope, self.merge, self.head, item.key,
-                file.map(|f| &f.path), digest, file.and_then(|f| f.file_commit.as_ref()), rows])?;
+            self.record_box(&tx, item, file, digest.as_deref())?;
         } else {
             tx.execute(
                 "DELETE FROM approved_boxes WHERE scope=? AND merge_oid=? AND head=? AND box_key=?",
                 params![self.scope, self.merge, self.head, item.key],
             )?;
         }
+        self.mark_box_manual(&tx, &item.key)?;
         let mut result = Vec::new();
         if let (Some(i), Some(digest)) = (item.file, digest) {
             result.push((
@@ -231,6 +232,21 @@ impl Progress {
         }
         tx.commit()?;
         Ok(result)
+    }
+
+    fn record_box(
+        &self,
+        tx: &Transaction<'_>,
+        item: &BoxReview,
+        file: Option<&FilePatch>,
+        digest: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        let rows = serde_json::to_string(&item.rows)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        tx.execute("INSERT OR REPLACE INTO approved_boxes(scope,merge_oid,head,box_key,path,fingerprint,file_commit,approved_rows)
+            VALUES(?,?,?,?,?,?,?,?)", params![self.scope, self.merge, self.head, item.key,
+            file.map(|f| &f.path), digest, file.and_then(|f| f.file_commit.as_ref()), rows])?;
+        Ok(())
     }
 
     pub fn set_rows(
@@ -303,6 +319,10 @@ impl Progress {
         if !value {
             // A file reset in the folder view explicitly reopens that file.
             // Context-only boxes don't contribute file changes.
+            tx.execute(
+                "INSERT OR IGNORE INTO box_file_resets(scope,merge_oid,head,path) VALUES(?,?,?,?)",
+                params![self.scope, self.merge, self.head, file.path],
+            )?;
             tx.execute("DELETE FROM approved_boxes WHERE scope=? AND merge_oid=? AND head=? AND path=? AND approved_rows!='[]'",
                 params![self.scope, self.merge, self.head, file.path])?;
         }
@@ -447,6 +467,10 @@ mod tests {
         let write = |p: &Progress, key: &str, rows: &[usize], flag: bool| {
             let item = BoxReview {
                 key: key.into(),
+                operation: key.into(),
+                occurrence: String::new(),
+                signature: None,
+                source: None,
                 file: Some(0),
                 rows: rows.into(),
             };
@@ -488,11 +512,19 @@ mod tests {
         let all = patches[0].review_rows();
         let context = BoxReview {
             key: "unchanged".into(),
+            operation: "unchanged".into(),
+            occurrence: String::new(),
+            signature: None,
+            source: None,
             file: None,
             rows: vec![],
         };
         let changed = BoxReview {
             key: "edited".into(),
+            operation: "edited".into(),
+            occurrence: String::new(),
+            signature: None,
+            source: None,
             file: Some(0),
             rows: vec![0, 1],
         };
@@ -519,5 +551,195 @@ mod tests {
         assert!(new_base.approved_rows(&files[0], all).unwrap().is_empty());
         reopened.set_box(&context, &files, &patches, false).unwrap();
         assert_eq!(reopened.approved_boxes().unwrap().len(), 1);
+    }
+
+    fn review_box(key: &str, name: &str, signature: &str, rows: &[usize]) -> BoxReview {
+        BoxReview {
+            key: key.into(),
+            operation: name.into(),
+            occurrence: String::new(),
+            signature: Some(signature.into()),
+            source: Some(format!("source for {signature}")),
+            file: Some(0),
+            rows: rows.into(),
+        }
+    }
+
+    #[test]
+    fn refresh_carries_only_proven_approvals_and_credits_current_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("progress.db");
+        let p = persisted(&path, "pr", "a");
+        let file_a = [file()];
+        let patches_a = [crate::canvas::model::patch_text(&file_a[0].patch)];
+        let a = vec![vec![
+            review_box("1", "connect", "x", &[0, 1]),
+            review_box("2", "claim", "y", &[2, 3]),
+            review_box("3", "never reviewed", "z", &[]),
+        ]];
+        // Already reviewed in an older version of Code Flow, before a catalog existed.
+        p.set_box(&a[0][0], &file_a, &patches_a, true).unwrap();
+        p.set_box(&a[0][1], &file_a, &patches_a, true).unwrap();
+        assert!(p.reconcile_boxes(&a, &file_a).unwrap().since_head.is_none());
+        let next = persisted(&path, "pr", "b");
+        let mut file_b = [file()];
+        file_b[0].file_commit = Some("new".into());
+        let b = vec![vec![
+            review_box("4", "connect", "x", &[2, 3]),
+            review_box("5", "claim", "new branch", &[0, 1]),
+            review_box("6", "never reviewed", "z", &[]),
+            review_box("7", "new operation", "new", &[]),
+        ]];
+        let comparison = next.reconcile_boxes(&b, &file_b).unwrap();
+        assert_eq!(comparison.since_head.as_deref(), Some("a"));
+        assert_eq!(comparison.reasons.len(), 2);
+        assert_eq!(comparison.reasons["5"], BoxChange::Changed);
+        assert_eq!(comparison.previous["5"].head, "a");
+        assert_eq!(comparison.previous["5"].source, "source for y");
+        assert_eq!(comparison.reasons["7"], BoxChange::New);
+        assert_eq!(next.approved_boxes().unwrap(), HashSet::from(["4".into()]));
+        assert_eq!(
+            next.approved_rows(&file_b[0], &[0, 1, 2, 3]).unwrap(),
+            HashSet::from([2, 3])
+        );
+
+        next.set_box(&b[0][0], &file_b, &patches_a, false).unwrap();
+        next.reconcile_boxes(&b, &file_b).unwrap();
+        assert!(next.approved_boxes().unwrap().is_empty());
+        p.reconcile_boxes(&a, &file_a).unwrap();
+        assert_eq!(p.approved_boxes().unwrap().len(), 2);
+        // Reopening A must not overwrite B's undo or move the last real approval.
+        let c = persisted(&path, "pr", "c");
+        let c_boxes = vec![vec![
+            review_box("8", "connect", "x", &[2, 3]),
+            review_box("9", "claim", "newer branch", &[0, 1]),
+        ]];
+        let pending = c.reconcile_boxes(&c_boxes, &file_b).unwrap();
+        assert_eq!(pending.since_head.as_deref(), Some("a"));
+        assert!(c.approved_boxes().unwrap().is_empty());
+        assert!(!pending.reasons.contains_key("8"));
+        assert_eq!(pending.previous["9"].head, "a");
+        assert_eq!(pending.previous["9"].source, "source for y");
+
+        let folder_first = persisted(&path, "pr", "folder-first");
+        c.set_box(&c_boxes[0][0], &file_b, &patches_a, true)
+            .unwrap();
+        folder_first.set(&file_b[0], false).unwrap();
+        folder_first.reconcile_boxes(&c_boxes, &file_b).unwrap();
+        assert!(folder_first.approved_boxes().unwrap().is_empty());
+        assert!(folder_first
+            .approved_rows(&file_b[0], &[0, 1, 2, 3])
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn unmatched_and_legacy_sources_never_inherit_approvals() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("progress.db");
+        let p = persisted(&path, "pr", "a");
+        let files = [file()];
+        let patches = [crate::canvas::model::patch_text(&files[0].patch)];
+        let a = vec![vec![
+            review_box("1", "shared", "x", &[0]),
+            review_box("2", "shared", "x", &[0]),
+        ]];
+        p.set_box(&a[0][0], &files, &patches, true).unwrap();
+        let b = persisted(&path, "pr", "b");
+        assert_eq!(
+            b.uncatalogued_comparison().unwrap(),
+            Some(("base".into(), "a".into()))
+        );
+        assert!(persisted(&path, "other-pr", "b")
+            .uncatalogued_comparison()
+            .unwrap()
+            .is_none());
+        let b_boxes = vec![vec![review_box("3", "shared", "x", &[1])]];
+        let missing = b.reconcile_boxes(&b_boxes, &files).unwrap();
+        assert_eq!(missing.since_head.as_deref(), Some("a"));
+        assert_eq!(missing.reasons["3"], BoxChange::Unmatched);
+        assert!(missing.previous.is_empty() && b.approved_boxes().unwrap().is_empty());
+
+        p.reconcile_boxes(&a, &files).unwrap();
+        let c = persisted(&path, "pr", "c");
+        assert!(c.uncatalogued_comparison().unwrap().is_none());
+        let c_boxes = vec![vec![review_box("4", "shared", "x", &[1])]];
+        let ambiguous = c.reconcile_boxes(&c_boxes, &files).unwrap();
+        assert_eq!(ambiguous.reasons["4"], BoxChange::Unmatched);
+        assert!(ambiguous.previous.is_empty() && c.approved_boxes().unwrap().is_empty());
+        let another = persisted(&path, "different-pr", "b");
+        assert!(another
+            .reconcile_boxes(&b_boxes, &files)
+            .unwrap()
+            .since_head
+            .is_none());
+    }
+
+    #[test]
+    fn opening_a_graph_alone_does_not_establish_a_review_baseline() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("progress.db");
+        let files = [file()];
+        let patches = [crate::canvas::model::patch_text(&files[0].patch)];
+        let a = persisted(&path, "pr", "a");
+        let original = vec![vec![review_box("1", "op", "one", &[0])]];
+        a.reconcile_boxes(&original, &files).unwrap();
+        let b = persisted(&path, "pr", "b");
+        let mut next = vec![vec![review_box("2", "op", "two", &[1])]];
+        next[0][0].signature = None;
+        let unreviewed = b.reconcile_boxes(&next, &files).unwrap();
+        assert!(unreviewed.since_head.is_none() && unreviewed.reasons.is_empty());
+        b.set_box(&next[0][0], &files, &patches, true).unwrap();
+        let mut advanced_base = persisted(&path, "pr", "b");
+        advanced_base.merge = "other base".into();
+        let mut uncertain = vec![vec![review_box("3", "op", "two", &[1])]];
+        uncertain[0][0].signature = None;
+        let pending = advanced_base.reconcile_boxes(&uncertain, &files).unwrap();
+        assert_eq!(pending.reasons["3"], BoxChange::Unmatched);
+        assert!(advanced_base.approved_boxes().unwrap().is_empty());
+    }
+
+    #[test]
+    fn shared_operations_match_unique_routes_and_conservatively_reopen_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("progress.db");
+        let files = [file()];
+        let patches = [crate::canvas::model::patch_text(&files[0].patch)];
+        let p = persisted(&path, "pr", "a");
+        let mut a = vec![vec![
+            review_box("1", "shared", "invoice route", &[0, 1]),
+            review_box("2", "shared", "credit route", &[2, 3]),
+            review_box("3", "ambiguous", "x", &[0]),
+            review_box("4", "ambiguous", "x", &[0]),
+            review_box("old-ui", "helper", "common", &[0]),
+            review_box("old-rpc", "helper", "common", &[0]),
+        ]];
+        a[0][4].occurrence = "UI".into();
+        a[0][5].occurrence = "RPC".into();
+        p.reconcile_boxes(&a, &files).unwrap();
+        for b in &a[0] {
+            p.set_box(b, &files, &patches, true).unwrap();
+        }
+        let b = persisted(&path, "pr", "b");
+        let mut boxes = vec![vec![
+            review_box("5", "shared", "new credit route", &[2, 3]),
+            review_box("6", "shared", "invoice route", &[0, 1]),
+            review_box("7", "ambiguous", "x", &[0]),
+            review_box("8", "ambiguous", "x", &[0]),
+            review_box("new-rpc", "helper", "common", &[0]),
+            review_box("new-ui", "helper", "other call", &[1]),
+        ]];
+        boxes[0][4].occurrence = "RPC".into();
+        boxes[0][5].occurrence = "UI".into();
+        let changes = b.reconcile_boxes(&boxes, &files).unwrap();
+        assert_eq!(
+            b.approved_boxes().unwrap(),
+            HashSet::from(["6".into(), "new-rpc".into()])
+        );
+        assert_eq!(changes.reasons["5"], BoxChange::Changed);
+        assert_eq!(changes.previous["5"].source, "source for credit route");
+        assert_eq!(changes.reasons["7"], BoxChange::Unmatched);
+        assert_eq!(changes.reasons["8"], BoxChange::Unmatched);
+        assert_eq!(changes.reasons["new-ui"], BoxChange::Changed);
     }
 }

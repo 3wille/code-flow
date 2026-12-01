@@ -235,6 +235,13 @@ fn cached_bundle(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
+pub fn cached_comparison(merge: &str, head: &str) -> Result<Option<Vec<u8>>> {
+    if !super::pinned_sources::valid_oid(merge) || !super::pinned_sources::valid_oid(head) {
+        return Err("Invalid saved flow revision.".into());
+    }
+    cached_bundle(&state_dir().join(CACHE_FOLDER).join(format!("{merge}-{head}.json")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

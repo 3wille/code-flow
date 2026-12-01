@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 pub mod authored;
 pub mod discussions;
 pub mod pi;
+pub(crate) mod pinned_sources;
 pub type Result<T> = std::result::Result<T, String>;
 
 fn nonempty_env(key: &str) -> Option<PathBuf> {
@@ -83,6 +84,16 @@ pub(crate) fn run(
     args: &[&str],
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<u8>> {
+    run_with_input(root, program, args, cancel, None)
+}
+
+fn run_with_input(
+    root: &Path,
+    program: &str,
+    args: &[&str],
+    cancel: Option<&AtomicBool>,
+    local_git_input: Option<Stdio>,
+) -> Result<Vec<u8>> {
     let cancelled = || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
     if cancelled() {
         return Err("Review build cancelled.".into());
@@ -98,6 +109,13 @@ pub(crate) fn run(
             command.env_remove(name);
         }
     }
+    // Approval evidence comes only from local Git objects. A missing blob in
+    // a partial clone must never turn opening the review into a remote fetch.
+    if local_git_input.is_some() {
+        command
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "");
+    }
     command
         .current_dir(root)
         .args(args)
@@ -105,7 +123,7 @@ pub(crate) fn run(
         .env("GIT_LITERAL_PATHSPECS", "1")
         .env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes")
         .env("GH_PROMPT_DISABLED", "1")
-        .stdin(Stdio::null())
+        .stdin(local_git_input.unwrap_or_else(Stdio::null))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command
@@ -162,7 +180,17 @@ struct Clone<'a> {
     cancel: Option<&'a AtomicBool>,
 }
 
-fn try_file_lock(path: &Path, exclusive: bool, busy_message: &str) -> Result<fs::File> {
+#[derive(Debug)]
+struct FileLock(fs::File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // Another thread's fork can keep this file open until its child execs.
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
+fn try_file_lock(path: &Path, exclusive: bool, busy_message: &str) -> Result<FileLock> {
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -182,7 +210,7 @@ fn try_file_lock(path: &Path, exclusive: bool, busy_message: &str) -> Result<fs:
             format!("Could not lock {}: {e}", path.display())
         }
     })?;
-    Ok(file)
+    Ok(FileLock(file))
 }
 
 impl<'a> Clone<'a> {
@@ -209,7 +237,7 @@ impl<'a> Clone<'a> {
         Ok(repo)
     }
 
-    fn review_lock(&self, exclusive: bool) -> Result<fs::File> {
+    fn review_lock(&self, exclusive: bool) -> Result<FileLock> {
         try_file_lock(
             &self.root.join(".git/code-flow-review.lock"),
             exclusive,
@@ -423,15 +451,56 @@ pub fn build(
     };
     progress(0, "Comparing commits…", 0.);
     let merge = repo.text(&["merge-base", &base_sha, &head])?;
-    let raw = repo.git(&[
+    progress(0, &format!("Checking out {}…", &head[..10]), 0.);
+    repo.clean()?;
+    repo.git(&["checkout", "--detach", "--no-overwrite-ignore", &head, "--"])?;
+    let files = comparison_patches(&merge, &head, |args| repo.git(args), &progress)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Review build cancelled.".into());
+    }
+    progress(2, &format!("Preparing {} file cards…", files.len()), 0.);
+    Ok(Review {
+        merge,
+        head,
+        files,
+        scope,
+    })
+}
+
+/// Reconstruct the exact patches used for older approvals from local Git objects.
+pub fn historical_patches(
+    root: &Path,
+    merge: &str,
+    head: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<FilePatch>> {
+    if !pinned_sources::valid_oid(merge) || !pinned_sources::valid_oid(head) {
+        return Err("Invalid saved review revision.".into());
+    }
+    let repo = Clone::open(root, Some(cancel))?;
+    comparison_patches(
+        merge,
+        head,
+        |args| run_with_input(&repo.root, "git", args, Some(cancel), Some(Stdio::null())),
+        |_, _, _| {},
+    )
+}
+
+fn comparison_patches(
+    merge: &str,
+    head: &str,
+    read: impl Fn(&[&str]) -> Result<Vec<u8>>,
+    progress: impl Fn(usize, &str, f64),
+) -> Result<Vec<FilePatch>> {
+    let raw = read(&[
         "diff",
         "--no-ext-diff",
         "--no-textconv",
         "--name-status",
         "-z",
         "--find-renames",
-        &merge,
-        &head,
+        merge,
+        head,
         "--",
     ])?;
     let mut fields = raw.split(|&c| c == 0);
@@ -449,9 +518,6 @@ pub fn build(
         };
         changed.push((String::from_utf8_lossy(status).into_owned(), old_path, path));
     }
-    progress(0, &format!("Checking out {}…", &head[..10]), 0.);
-    repo.clean()?;
-    repo.git(&["checkout", "--detach", "--no-overwrite-ignore", &head, "--"])?;
     let total = changed.len();
     let mut files = Vec::with_capacity(total);
     progress(1, &format!("Reading {total} changed files…"), 0.);
@@ -468,20 +534,24 @@ pub fn build(
             "--no-color",
             "--find-renames",
             "--unified=3",
-            &merge,
-            &head,
+            merge,
+            head,
             "--",
         ];
         if old_path != path {
             args.push(&old_path);
         }
         args.push(&path);
-        let patch = String::from_utf8_lossy(&repo.git(&args)?).into_owned();
-        let mut args = vec!["log", "-1", "--format=%H", &head, "--", &path];
+        let patch = String::from_utf8_lossy(&read(&args)?).into_owned();
+        let mut args = vec!["log", "-1", "--format=%H", head, "--", &path];
         if old_path != path {
             args.push(&old_path);
         }
-        let file_commit = Some(repo.text(&args)?);
+        let file_commit = Some(
+            String::from_utf8_lossy(&read(&args)?)
+                .trim_end_matches(['\r', '\n'])
+                .to_owned(),
+        );
         progress(
             1,
             &format!("Read {}/{total}: {path}", index + 1),
@@ -495,16 +565,7 @@ pub fn build(
             file_commit,
         });
     }
-    if cancel.load(Ordering::Relaxed) {
-        return Err("Review build cancelled.".into());
-    }
-    progress(2, &format!("Preparing {total} file cards…"), 0.);
-    Ok(Review {
-        merge,
-        head,
-        files,
-        scope,
-    })
+    Ok(files)
 }
 
 /// Execute our bundled Flowgen engine. The reviewed tree supplies Git blobs and JSON data only.

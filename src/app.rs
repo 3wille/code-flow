@@ -114,16 +114,18 @@ impl App {
         status.set_ellipsize(pango::EllipsizeMode::End);
         outer.pack_start(&status_row, false, false, 0);
         let actions = hbox(12);
-        let diff = button("Open diff map");
-        crate::theme::style(&diff, "primary");
         let flows = button("Review by flow");
+        crate::theme::style(&flows, "primary");
+        flows.set_can_default(true);
+        let diff = button("Open diff map");
+        diff.set_can_default(true);
         let use_pi = gtk::CheckButton::with_label("Use Pi");
         use_pi.set_active(true);
         use_pi.set_tooltip_text(Some("Author flows with your configured Pi model. Clear for deterministic rules."));
         let github =
             gtk::LinkButton::with_label("https://github.com/plancraft/plancraft", "View on GitHub");
-        actions.pack_start(&diff, false, false, 0);
         actions.pack_start(&flows, false, false, 0);
+        actions.pack_start(&diff, false, false, 0);
         actions.pack_start(&use_pi, false, false, 0);
         actions.pack_start(&github, false, false, 0);
         actions.set_no_show_all(true);
@@ -642,6 +644,7 @@ impl App {
     }
 
     fn discard_map(&self) {
+        self.window.set_default(None::<&gtk::Widget>);
         self.views.set_visible_child_name("overview");
         self.authoring_pr.take();
         self.head.take();
@@ -851,6 +854,15 @@ impl App {
         self.use_pi.set_visible(metadata.is_some());
         self.github.set_visible(metadata.is_some());
         self.overview.show_all();
+        let primary = if metadata.is_some() {
+            self.diff.style_context().remove_class("primary");
+            &self.flows
+        } else {
+            crate::theme::style(&self.diff, "primary");
+            &self.diff
+        };
+        self.window.set_default(Some(primary));
+        primary.grab_focus();
     }
 
     fn refresh_files(&self) {
@@ -1028,6 +1040,7 @@ impl App {
                 app.refresh_files();
                 app.refresh_button.set_tooltip_text(Some("Reload this comparison from Git"));
                 app.diff.set_label("Back to overview");
+                crate::theme::style(&app.diff, "primary");
                 app.flows.hide();
                 app.use_pi.hide();
                 let msg = format!("{count} files · {} → {} · Diff map", short(&review.merge), short(&review.head));
@@ -1084,7 +1097,11 @@ fn review_bundle(
         return Ok(None);
     }
     if authored {
-        backend::authored::generate(root, review, cancel).map(Some)
+        let bundle = backend::authored::generate(root, review, cancel)?;
+        if let Err(e) = Canvas::restore_earlier_box_approvals(root, review, cancel) {
+            eprintln!("Could not restore earlier box approvals: {e}");
+        }
+        Ok(Some(bundle))
     } else {
         backend::generate_flows(root, &review.merge, &review.head, Some(cancel)).map(Some)
     }
