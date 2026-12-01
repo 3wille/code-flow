@@ -72,7 +72,17 @@ label.stat-files { color: @cf_text_dim; }
 .behavior-count, .behavior-depth { color: @cf_muted; }
 .behavior-depth { font-weight: bold; }
 .behavior-node { background-color: @cf_panel; border: 1px solid @cf_line_strong; border-radius: 6px; }
-.behavior-node.behavior-destination { border-color: @cf_accent; box-shadow: 0 0 0 2px @cf_accent; }
+.behavior-node.behavior-approved { border-color: @cf_good; }
+.behavior-node.behavior-current-box { border-color: @cf_accent; box-shadow: 0 0 0 2px @cf_accent; }
+.behavior-box-count { font-weight: bold; color: @cf_text; }
+.behavior-progress trough { min-height: 4px; background-color: @cf_line; border: none; }
+.behavior-progress progress { min-height: 4px; background-color: @cf_good; border: none; }
+.behavior-nav-label { color: @cf_text_dim; }
+button.behavior-nav-key { padding: 1px 7px; min-height: 20px; min-width: 16px; font-size: 9pt; }
+button.behavior-box-title, button.behavior-box-title:hover { min-height: 0; min-width: 0; border: none; border-radius: 2px; background: transparent; padding: 0; }
+.behavior-approve { padding: 1px 3px; }
+.behavior-node.behavior-approved .behavior-approve { background-color: @cf_good_bg; border-radius: 3px; }
+.behavior-node.behavior-approved .behavior-approve label { color: @cf_good; }
 .behavior-node-head { background-color: @cf_node; border-top-left-radius: 5px; border-top-right-radius: 5px; }
 .behavior-summary { font-family: sans-serif; color: @cf_text; }
 .behavior-node.has-summary .behavior-node-head { border-radius: 0; }

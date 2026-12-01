@@ -3,7 +3,9 @@ use super::review_flow::{Graph, GraphNode, ReviewFlow};
 use super::*;
 use crate::theme;
 
+mod navigation;
 mod routes;
+use navigation::BoxNavigation;
 
 pub(super) struct BehaviorGraph {
     header: gtk::Box,
@@ -13,6 +15,13 @@ pub(super) struct BehaviorGraph {
     files: gtk::MenuButton,
     file_items: RefCell<Vec<(usize, gtk::MenuItem)>>,
     count: gtk::Label,
+    box_count: gtk::Label,
+    pr_count: gtk::Label,
+    progress_bar: gtk::ProgressBar,
+    box_keys: Vec<(&'static str, gtk::Button)>,
+    step_keys: Vec<(bool, gtk::Button)>,
+    step_position: gtk::Label,
+    navigation: RefCell<BoxNavigation>,
     scale: gtk::Button,
     syncing: Cell<bool>,
     selected: Cell<Option<(usize, usize)>>,
@@ -23,15 +32,9 @@ pub(super) struct BehaviorGraph {
 
 struct NodeCard {
     widget: gtk::Box,
-    rows: Vec<NodeRow>,
+    approved: gtk::CheckButton,
+    rows: Vec<gtk::Button>,
     rect: Rect,
-}
-
-struct NodeRow {
-    button: gtk::Button,
-    coordinate: gtk::Label,
-    line: String,
-    excerpt: Option<(usize, std::ops::Range<usize>)>,
 }
 
 fn label(text: &str, class: &str) -> gtk::Label {
@@ -47,11 +50,21 @@ fn style(widget: &impl IsA<gtk::Widget>, css: &gtk::CssProvider) {
         .add_provider(css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
 }
 
+fn nav_key(key: &str, name: &str) -> gtk::Button {
+    let b = gtk::Button::with_label(key);
+    theme::style(&b, "behavior-nav-key");
+    b.set_tooltip_text(Some(&format!("{name} ({key})")));
+    if let Some(a) = b.accessible() {
+        a.set_name(name);
+    }
+    b
+}
+
 fn scale_styles(z: f64) -> gtk::CssProvider {
     let px = |n: f64| (z * n).round().max(1.);
     theme::provider(&format!(
         ".behavior-title {{ font-size: {}px; }}
-         .behavior-path, .behavior-layer, .behavior-coordinate, .behavior-kind, .behavior-evidence {{ font-size: {}px; }}
+         .behavior-path, .behavior-layer, .behavior-coordinate, .behavior-kind, .behavior-evidence, .behavior-approve label {{ font-size: {}px; }}
          .behavior-statement {{ font-size: {}px; }}
          .behavior-summary {{ font-size: {}px; padding: {}px {}px; }}
          .behavior-row {{ padding: {}px {}px; }}
@@ -70,29 +83,42 @@ impl BehaviorGraph {
         back: &gtk::Button,
         legacy_picker: &gtk::ComboBoxText,
     ) -> Self {
-        let header = gtk::Box::new(H, 8);
+        let header = gtk::Box::new(V, 4);
         header.set_no_show_all(true);
         theme::style(&header, "behavior-header");
+        let toolbar = gtk::Box::new(H, 8);
+        header.pack_start(&toolbar, false, false, 0);
         let picker = gtk::ComboBoxText::new();
         picker.set_tooltip_text(Some("Choose a flow"));
         for cell in picker.cells() {
             if let Ok(text) = cell.downcast::<gtk::CellRendererText>() {
-                text.set_max_width_chars(48);
+                text.set_max_width_chars(38);
                 text.set_ellipsize(pango::EllipsizeMode::End);
             }
         }
-        header.pack_start(&picker, false, false, 0);
+        toolbar.pack_start(&picker, false, false, 0);
         let files = gtk::MenuButton::new();
         files.set_label("Changed files");
-        header.pack_start(&files, false, false, 0);
+        toolbar.pack_start(&files, false, false, 0);
+        let totals = gtk::Box::new(V, 2);
+        let box_count = label("", "behavior-box-count");
+        let progress_bar = gtk::ProgressBar::new();
+        theme::style(&progress_bar, "behavior-progress");
+        totals.pack_start(&box_count, false, false, 0);
+        totals.pack_start(&progress_bar, false, false, 0);
+        totals.set_valign(gtk::Align::Center);
         let count = label("", "behavior-count");
         count.set_tooltip_text(Some("A file counts as viewed when every change is approved. Shared files count once in this flow."));
-        header.pack_start(&count, false, false, 4);
+        let pr_count = label("", "behavior-count");
+        pr_count.set_tooltip_text(Some(
+            "Approved boxes across every mapped flow in this review",
+        ));
+        pr_count.set_no_show_all(true);
         let folders = gtk::Button::with_label("Back to folders");
         folders.connect_clicked(glib::clone!(@weak back => move |_| back.clicked()));
-        header.pack_end(&folders, false, false, 0);
+        toolbar.pack_end(&folders, false, false, 0);
         let controls = gtk::Box::new(H, 2);
-        header.pack_end(&controls, false, false, 6);
+        toolbar.pack_end(&controls, false, false, 6);
         let scale = gtk::Button::new();
         for (name, factor) in [("−", 1. / 1.18), ("100%", 0.), ("+", 1.18), ("Fit", -1.)] {
             let b = if factor == 0. {
@@ -105,6 +131,41 @@ impl BehaviorGraph {
                 if factor < 0. { c.fit_all(); } else { c.set_zoom(if factor == 0. { 1. } else { c.zoom.get()*factor }); }
             }));
             controls.pack_start(&b, false, false, 0);
+        }
+        let nav = gtk::Box::new(H, 4);
+        header.pack_start(&nav, false, false, 0);
+        let secondary = gtk::Box::new(V, 0);
+        secondary.pack_start(&pr_count, false, false, 0);
+        secondary.pack_start(&count, false, false, 0);
+        nav.pack_end(&secondary, false, false, 4);
+        nav.pack_end(&totals, false, false, 6);
+        nav.pack_start(&label("Boxes", "behavior-nav-label"), false, false, 4);
+        let mut box_keys = Vec::new();
+        for (key, dir, name) in [
+            ("←", "left", "Previous box"),
+            ("→", "right", "Next box"),
+            ("↓", "down", "Called box"),
+            ("↑", "up", "Caller box"),
+        ] {
+            let button = nav_key(key, name);
+            button.connect_clicked(glib::clone!(@weak c => move |_| {
+                if let Some(g) = c.behavior() { g.navigate(&c, dir); }
+            }));
+            nav.pack_start(&button, false, false, 0);
+            box_keys.push((dir, button));
+        }
+        let step_position = label("Steps", "behavior-nav-label");
+        step_position.set_margin_start(14);
+        nav.pack_start(&step_position, false, false, 4);
+        let mut step_keys = Vec::new();
+        for (key, forward, name) in [("K ↑", false, "Previous step"), ("J ↓", true, "Next step")]
+        {
+            let button = nav_key(key, name);
+            button.connect_clicked(glib::clone!(@weak c => move |_| {
+                if let Some(g) = c.behavior() {g.navigate_step(&c,forward);}
+            }));
+            nav.pack_start(&button, false, false, 0);
+            step_keys.push((forward, button));
         }
         c.widget.pack_start(&header, false, false, 0);
         c.widget.reorder_child(&header, 0);
@@ -154,6 +215,13 @@ impl BehaviorGraph {
             files,
             file_items: RefCell::default(),
             count,
+            box_count,
+            pr_count,
+            progress_bar,
+            box_keys,
+            step_keys,
+            step_position,
+            navigation: RefCell::default(),
             scale,
             syncing: false.into(),
             selected: None.into(),
@@ -188,7 +256,21 @@ impl BehaviorGraph {
         let seen = c.viewed.borrow();
         let done = ids.iter().filter(|i| seen.contains(i)).count();
         self.count
-            .set_text(&format!("{done} / {} viewed", ids.len()));
+            .set_text(&format!("{done} / {} files viewed", ids.len()));
+        let overall = c.all_box_progress();
+        self.pr_count.set_visible(overall.is_some());
+        if let Some((done, total)) = overall {
+            self.pr_count
+                .set_text(&format!("PR · {done} / {total} boxes"));
+        }
+        if let Some(graph) = &f.graphs[c.graph_group.get()] {
+            let total = graph.nodes.len();
+            let approved = (0..total).filter(|&i| c.box_approved(i)).count();
+            self.box_count
+                .set_text(&format!("{approved} / {total} boxes approved"));
+            self.progress_bar
+                .set_fraction(approved as f64 / total.max(1) as f64);
+        }
     }
 
     pub(super) fn show_progress_error(&self, message: &str) {
@@ -210,24 +292,20 @@ impl BehaviorGraph {
                 accessible.set_name(path);
             }
         }
-        for card in self.cards.borrow().iter() {
-            for row in &card.rows {
-                if let Some((file, range)) = &row.excerpt {
-                    let (done, total) = c.snippet_progress(*file, range.clone());
-                    let mark = if done == 0 {
-                        ""
-                    } else if done == total {
-                        "✓ "
-                    } else {
-                        "◐ "
-                    };
-                    row.coordinate.set_text(&format!("{mark}{}", row.line));
-                    row.coordinate.set_tooltip_text(Some(&format!(
-                        "{done} of {total} changes approved in this source snippet"
-                    )));
-                }
+        let previous = self.syncing.replace(true);
+        for (i, card) in self.cards.borrow().iter().enumerate() {
+            let approved = c.box_approved(i);
+            card.approved.set_active(approved);
+            card.approved
+                .set_label(if approved { "Approved" } else { "Approve (V)" });
+            let ctx = card.widget.style_context();
+            if approved {
+                ctx.add_class("behavior-approved")
+            } else {
+                ctx.remove_class("behavior-approved")
             }
         }
+        self.syncing.set(previous);
     }
 
     fn file_indices(&self, c: &Canvas, f: &ReviewFlow) -> Vec<usize> {
@@ -324,9 +402,21 @@ impl BehaviorGraph {
             frame.style_context().add_class("has-summary");
             frame.pack_start(&summary, false, false, 0);
         }
-        let head = gtk::Box::new(V, px(3.));
+        let head = gtk::Box::new(H, px(5.));
         theme::style(&head, "behavior-node-head");
         style(&head, css);
+        let select = gtk::Button::new();
+        theme::style(&select, "behavior-box-title");
+        select.set_tooltip_text(Some(&format!("Inspect {}", node.title)));
+        if let Some(a) = select.accessible() {
+            a.set_name(&format!("Select box: {}", node.title));
+        }
+        select.connect_clicked(glib::clone!(@weak c => move |_| {
+            if let Some(g) = c.behavior() {g.select(&c,index,0,true);}
+        }));
+        let heading = gtk::Box::new(V, px(3.));
+        select.add(&heading);
+        head.pack_start(&select, true, true, 0);
         let top = gtk::Box::new(H, px(6.));
         let title = label(&node.title, "behavior-title");
         title.set_ellipsize(pango::EllipsizeMode::End);
@@ -338,12 +428,34 @@ impl BehaviorGraph {
             style(&layer, css);
             top.pack_end(&layer, false, false, 0);
         }
-        head.pack_start(&top, false, false, 0);
+        heading.pack_start(&top, false, false, 0);
         let path = label(&node.file, "behavior-path");
         path.set_ellipsize(pango::EllipsizeMode::Middle);
         path.set_tooltip_text(Some(&node.file));
         style(&path, css);
-        head.pack_start(&path, false, false, 0);
+        heading.pack_start(&path, false, false, 0);
+        let approved = gtk::CheckButton::with_label("Approve (V)");
+        theme::style(&approved, "behavior-approve");
+        if let Some(child) = approved.child() {
+            style(&child, css);
+        }
+        approved.set_valign(gtk::Align::Center);
+        approved.set_tooltip_text(Some(
+            "Approve this box and the changes covered by its steps (V)",
+        ));
+        if let Some(a) = approved.accessible() {
+            a.set_name(&format!("Approve box: {}", node.title));
+        }
+        approved.connect_toggled(glib::clone!(@weak c => move |button| {
+            let Some(g) = c.behavior() else {return};
+            if g.syncing.get() {return}
+            let requested = button.is_active();
+            if g.selected.get().map(|(n,_)| n) != Some(index) || g.inspector.in_file_review() {
+                g.select_box(&c,index);
+            }
+            c.set_box_approved(index,requested);
+        }));
+        head.pack_end(&approved, false, false, 0);
         frame.pack_start(&head, false, false, 0);
         let mut rows = Vec::new();
         for (a, anchor) in node.anchors.iter().enumerate() {
@@ -407,22 +519,14 @@ impl BehaviorGraph {
                 if let Some(g)=c.behavior() {g.select(&c,index,a,false);}
             }));
             frame.pack_start(&b, false, false, 0);
-            let excerpt = c.paths.get(&node.file).and_then(|&i| {
-                BehaviorInspector::anchor_rows(&c.patches[i], anchor.line, anchor.side == "base")
-                    .map(|range| (i, range))
-            });
-            rows.push(NodeRow {
-                button: b,
-                coordinate: line,
-                line: coordinate,
-                excerpt,
-            });
+            rows.push(b);
         }
         frame.show_all();
         let height = frame.preferred_height_for_width(width).1;
         frame.set_size_request(width, height);
         NodeCard {
             widget: frame,
+            approved,
             rows,
             rect: Rect {
                 x: 0.,
@@ -435,6 +539,11 @@ impl BehaviorGraph {
 
     fn render(&self, c: &Rc<Canvas>, f: &ReviewFlow, graph: &Graph) {
         self.refresh_header(c, f);
+        let navigation = BoxNavigation::new(graph);
+        if self.selected.get().is_none() && !self.inspector.widget.is_visible() {
+            self.selected.set(navigation.first.map(|n| (n, 0)));
+        }
+        self.navigation.replace(navigation);
         let z = c.zoom.get();
         let css = scale_styles(z);
         let board = c.board.borrow();
@@ -493,7 +602,7 @@ impl BehaviorGraph {
                 l.set_max_width_chars(caption.max_chars);
             }
             let target = caption.to;
-            b.connect_clicked(glib::clone!(@weak c => move |_| if let Some(g)=c.behavior() {g.reveal(&c,target);}));
+            b.connect_clicked(glib::clone!(@weak c => move |_| if let Some(g)=c.behavior() {g.select_box(&c,target);}));
             board.put(&b, caption.x.round() as i32, caption.y.round() as i32);
         }
         for card in &cards {
@@ -507,21 +616,58 @@ impl BehaviorGraph {
         board.show_all();
         self.cards.replace(cards);
         self.sync_progress(c);
-        self.apply_selection();
+        self.sync_navigation(c);
     }
 
-    fn apply_selection(&self) {
+    pub(super) fn sync_navigation(&self, _c: &Canvas) {
         let target = self.selected.get();
-        for (n, card) in self.cards.borrow().iter().enumerate() {
+        let inspecting_step =
+            self.inspector.widget.is_visible() && !self.inspector.in_file_review();
+        let cards = self.cards.borrow();
+        let picked = target.and_then(|(n, a)| cards.get(n).map(|card| (a, card.rows.len())));
+        let position = match picked {
+            Some((a, len)) if inspecting_step => format!("Step {} / {len}", a + 1),
+            _ => "Steps".to_owned(),
+        };
+        self.step_position.set_text(&position);
+        for (dir, b) in &self.box_keys {
+            let nav = self.navigation.borrow();
+            let enabled = target
+                .map_or(nav.first, |(n, _)| nav.neighbor(n, dir))
+                .is_some();
+            b.set_sensitive(enabled);
+        }
+        for (forward, b) in &self.step_keys {
+            b.set_sensitive(picked.is_some_and(|(a, len)| {
+                len > 0 && (!inspecting_step || if *forward { a + 1 < len } else { a > 0 })
+            }));
+        }
+        for (n, card) in cards.iter().enumerate() {
+            let ctx = card.widget.style_context();
+            if target.is_some_and(|(active, _)| active == n) {
+                ctx.add_class("behavior-current-box");
+            } else {
+                ctx.remove_class("behavior-current-box");
+            }
             for (a, row) in card.rows.iter().enumerate() {
-                let ctx = row.button.style_context();
-                if target == Some((n, a)) {
+                let ctx = row.style_context();
+                if inspecting_step && target == Some((n, a)) {
                     ctx.add_class("behavior-selected")
                 } else {
                     ctx.remove_class("behavior-selected")
                 }
             }
         }
+    }
+
+    fn select_box(&self, c: &Rc<Canvas>, n: usize) {
+        if self.inspector.widget.is_visible() {
+            self.select(c, n, 0, false);
+        } else {
+            self.selected.set(Some((n, 0)));
+            self.sync_navigation(c);
+        }
+        self.reveal(c, n);
     }
 
     fn select(&self, c: &Rc<Canvas>, n: usize, a: usize, reveal: bool) {
@@ -536,12 +682,12 @@ impl BehaviorGraph {
                 return;
             }
             self.selected.set(Some((n, a)));
-            self.apply_selection();
             if !self.inspector.widget.is_visible() {
                 self.before_detail_height
                     .set(Some(c.scroll.vadjustment().page_size()));
             }
             self.inspector.open(node, a);
+            self.sync_navigation(c);
             if reveal {
                 self.reveal_selected_row(c);
             }
@@ -554,7 +700,7 @@ impl BehaviorGraph {
         };
         let cards = self.cards.borrow();
         let Some(card) = cards.get(n) else { return };
-        let row = &card.rows[a].button;
+        let row = &card.rows[a];
         if let Some((_, y)) = row.translate_coordinates(&card.widget, 0, 0) {
             let top = card.rect.y + f64::from(y);
             c.scroll.vadjustment().clamp_page(
@@ -579,15 +725,6 @@ impl BehaviorGraph {
             end_y = end_y.min(r.y + v.page_size() - 12.);
             h.clamp_page((r.x - 8.).max(0.), end_x + 4.);
             v.clamp_page((r.y - 8.).max(0.), end_y + 4.);
-            card.widget
-                .style_context()
-                .add_class("behavior-destination");
-            let weak = card.widget.downgrade();
-            glib::timeout_add_local_once(std::time::Duration::from_millis(850), move || {
-                if let Some(w) = weak.upgrade() {
-                    w.style_context().remove_class("behavior-destination");
-                }
-            });
         }
     }
 
@@ -622,54 +759,50 @@ impl BehaviorGraph {
             }
             self.reveal(c, n);
         }
-        self.selected.set(None);
-        self.apply_selection();
+        self.clear_box_selection(c);
         self.inspector.open_file(file);
     }
 
+    pub(super) fn clear_box_selection(&self, c: &Canvas) {
+        self.selected.set(None);
+        self.sync_navigation(c);
+    }
+
+    pub(super) fn toggle_box(&self, c: &Canvas) {
+        if self.inspector.widget.is_visible() && self.inspector.in_file_review() {
+            return;
+        }
+        if let Some((n, _)) = self.selected.get() {
+            c.set_box_approved(n, !c.box_approved(n));
+        }
+    }
+
     pub(super) fn navigate(&self, c: &Rc<Canvas>, direction: &str) {
-        let flow = c.flow.borrow();
-        let Some(graph) = flow
-            .as_ref()
-            .and_then(|f| f.graphs[c.graph_group.get()].as_ref())
-        else {
+        let n = {
+            let nav = self.navigation.borrow();
+            self.selected
+                .get()
+                .map_or(nav.first, |(n, _)| nav.neighbor(n, direction))
+        };
+        if let Some(n) = n {
+            self.select_box(c, n);
+        }
+    }
+
+    pub(super) fn navigate_step(&self, c: &Rc<Canvas>, forward: bool) {
+        let Some((n, a)) = self.selected.get() else {
             return;
         };
-        let (n, a) = self.selected.get().unwrap_or((0, 0));
-        let current = &graph.nodes[n];
-        let next = match direction {
-            "up" if a > 0 => Some((n, a - 1)),
-            "down" if a + 1 < current.anchors.len() => Some((n, a + 1)),
-            _ => {
-                let axis = |node: &GraphNode| {
-                    if matches!(direction, "left" | "right") {
-                        (node.sequence, node.depth)
-                    } else {
-                        (node.depth, node.sequence)
-                    }
-                };
-                let (x, y) = axis(current);
-                graph
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, node)| {
-                        let (nx, ny) = axis(node);
-                        if (matches!(direction, "left" | "up") && nx < x)
-                            || (matches!(direction, "right" | "down") && nx > x)
-                        {
-                            Some(((ny.abs_diff(y), nx.abs_diff(x)), i))
-                        } else {
-                            None
-                        }
-                    })
-                    .min()
-                    .map(|(_, i)| (i, 0))
-            }
+        let len = self.cards.borrow().get(n).map_or(0, |card| card.rows.len());
+        let step = if !self.inspector.widget.is_visible() || self.inspector.in_file_review() {
+            Some(a)
+        } else if forward {
+            (a + 1 < len).then_some(a + 1)
+        } else {
+            a.checked_sub(1)
         };
-        drop(flow);
-        if let Some((n, a)) = next {
-            self.select(c, n, a, true);
+        if let Some(step) = step {
+            self.select(c, n, step, true);
         }
     }
 

@@ -378,7 +378,11 @@ impl App {
             key::Down => "down",
             key::Left => "left",
             key::Right => "right",
-            key::v | key::V if board.active_file().is_some() => {
+            key::j | key::J | key::k | key::K if board.shows_box_graph() => {
+                board.navigate_step(matches!(keyval, key::j | key::J));
+                return true;
+            }
+            key::v | key::V if board.shows_box_graph() || board.active_file().is_some() => {
                 board.toggle_viewed();
                 return true;
             }

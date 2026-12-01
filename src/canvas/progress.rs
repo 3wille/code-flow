@@ -1,4 +1,4 @@
-use super::FilePatch;
+use super::{box_review::BoxReview, FilePatch, PatchText};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fmt::Write};
@@ -6,6 +6,7 @@ use std::{collections::HashSet, fmt::Write};
 pub(super) struct Progress {
     db: Connection,
     scope: String,
+    merge: String,
     head: String,
 }
 
@@ -15,7 +16,7 @@ enum Saved {
 }
 
 // Existing rows were hashed by Python json.dumps with default separators and ensure_ascii.
-fn fingerprint(file: &FilePatch) -> String {
+pub(super) fn fingerprint(file: &FilePatch) -> String {
     let mut json = String::from("[");
     for (i, value) in [&file.status, &file.old_path, &file.path, &file.patch]
         .into_iter()
@@ -49,7 +50,7 @@ fn fingerprint(file: &FilePatch) -> String {
 }
 
 impl Progress {
-    pub fn open(scope: &str, head: &str) -> Result<Self, String> {
+    pub fn open(scope: &str, merge: &str, head: &str) -> Result<Self, String> {
         let mut db = if scope.is_empty() {
             Connection::open_in_memory()
         } else {
@@ -64,6 +65,7 @@ impl Progress {
         Ok(Self {
             db,
             scope: scope.into(),
+            merge: merge.into(),
             head: head.into(),
         })
     }
@@ -86,6 +88,15 @@ impl Progress {
                 reviewed_head TEXT NOT NULL, file_commit TEXT, approved_rows TEXT NOT NULL,
                 PRIMARY KEY(scope, path)
             )",
+        )?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS approved_boxes (
+                scope TEXT NOT NULL, merge_oid TEXT NOT NULL, head TEXT NOT NULL,
+                box_key TEXT NOT NULL, path TEXT, fingerprint TEXT, file_commit TEXT,
+                approved_rows TEXT NOT NULL, PRIMARY KEY(scope,merge_oid,head,box_key)
+            );
+            CREATE INDEX IF NOT EXISTS approved_boxes_by_file
+                ON approved_boxes(scope,merge_oid,head,path)",
         )?;
         tx.commit()
     }
@@ -111,7 +122,7 @@ impl Progress {
         ).optional()
     }
 
-    fn load_rows(
+    fn manual_rows(
         &self,
         db: &Connection,
         file: &FilePatch,
@@ -122,19 +133,44 @@ impl Progress {
             None => Ok(HashSet::new()),
             Some(Saved::Viewed) => Ok(all.iter().copied().collect()),
             Some(Saved::Partial(encoded)) => {
-                let rows: Vec<usize> = serde_json::from_str(&encoded).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        0,
-                        rusqlite::types::Type::Text,
-                        Box::new(e),
-                    )
-                })?;
-                Ok(rows
-                    .into_iter()
-                    .filter(|r| all.binary_search(r).is_ok())
-                    .collect())
+                Ok(Self::decode_rows(&encoded, all)?.into_iter().collect())
             }
         }
+    }
+
+    fn decode_rows(encoded: &str, all: &[usize]) -> rusqlite::Result<Vec<usize>> {
+        let mut rows: Vec<usize> = serde_json::from_str(encoded).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+        })?;
+        rows.retain(|r| all.binary_search(r).is_ok());
+        Ok(rows)
+    }
+
+    fn effective_rows(
+        &self,
+        db: &Connection,
+        file: &FilePatch,
+        digest: &str,
+        all: &[usize],
+    ) -> rusqlite::Result<HashSet<usize>> {
+        let mut result = self.manual_rows(db, file, digest, all)?;
+        let mut stmt = db.prepare_cached("SELECT approved_rows FROM approved_boxes
+            WHERE scope=? AND merge_oid=? AND head=? AND path=? AND fingerprint=? AND file_commit IS ?")?;
+        let groups = stmt.query_map(
+            params![
+                self.scope,
+                self.merge,
+                self.head,
+                file.path,
+                digest,
+                file.file_commit
+            ],
+            |r| r.get::<_, String>(0),
+        )?;
+        for group in groups {
+            result.extend(Self::decode_rows(&group?, all)?);
+        }
+        Ok(result)
     }
 
     #[cfg(test)]
@@ -150,7 +186,51 @@ impl Progress {
         file: &FilePatch,
         all: &[usize],
     ) -> rusqlite::Result<HashSet<usize>> {
-        self.load_rows(&self.db, file, &fingerprint(file), all)
+        let tx = self.db.unchecked_transaction()?;
+        let rows = self.effective_rows(&tx, file, &fingerprint(file), all)?;
+        tx.commit()?;
+        Ok(rows)
+    }
+
+    pub fn approved_boxes(&self) -> rusqlite::Result<HashSet<String>> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT box_key FROM approved_boxes WHERE scope=? AND merge_oid=? AND head=?",
+        )?;
+        let keys = stmt.query_map(params![self.scope, self.merge, self.head], |r| r.get(0))?;
+        keys.collect()
+    }
+
+    pub fn set_box(
+        &self,
+        item: &BoxReview,
+        files: &[FilePatch],
+        patches: &[PatchText],
+        approved: bool,
+    ) -> rusqlite::Result<Vec<(usize, HashSet<usize>)>> {
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        let file = item.file.map(|i| &files[i]);
+        let digest = file.map(fingerprint);
+        if approved {
+            let rows = serde_json::to_string(&item.rows)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+            tx.execute("INSERT OR REPLACE INTO approved_boxes(scope,merge_oid,head,box_key,path,fingerprint,file_commit,approved_rows)
+                VALUES(?,?,?,?,?,?,?,?)", params![self.scope, self.merge, self.head, item.key,
+                file.map(|f| &f.path), digest, file.and_then(|f| f.file_commit.as_ref()), rows])?;
+        } else {
+            tx.execute(
+                "DELETE FROM approved_boxes WHERE scope=? AND merge_oid=? AND head=? AND box_key=?",
+                params![self.scope, self.merge, self.head, item.key],
+            )?;
+        }
+        let mut result = Vec::new();
+        if let (Some(i), Some(digest)) = (item.file, digest) {
+            result.push((
+                i,
+                self.effective_rows(&tx, &files[i], &digest, patches[i].review_rows())?,
+            ));
+        }
+        tx.commit()?;
+        Ok(result)
     }
 
     pub fn set_rows(
@@ -162,7 +242,7 @@ impl Progress {
     ) -> rusqlite::Result<HashSet<usize>> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let digest = fingerprint(file);
-        let mut result = self.load_rows(&tx, file, &digest, all)?;
+        let mut result = self.manual_rows(&tx, file, &digest, all)?;
         for row in rows.iter().filter(|r| all.binary_search(r).is_ok()) {
             if approved {
                 result.insert(*row);
@@ -177,6 +257,7 @@ impl Progress {
             !all.is_empty() && result.len() == all.len(),
             &result,
         )?;
+        let result = self.effective_rows(&tx, file, &digest, all)?;
         tx.commit()?;
         Ok(result)
     }
@@ -219,6 +300,12 @@ impl Progress {
     pub fn set(&self, file: &FilePatch, value: bool) -> rusqlite::Result<()> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         self.write_rows(&tx, file, &fingerprint(file), value, &HashSet::new())?;
+        if !value {
+            // A file reset in the folder view explicitly reopens that file.
+            // Context-only boxes don't contribute file changes.
+            tx.execute("DELETE FROM approved_boxes WHERE scope=? AND merge_oid=? AND head=? AND path=? AND approved_rows!='[]'",
+                params![self.scope, self.merge, self.head, file.path])?;
+        }
         tx.commit()
     }
 }
@@ -243,6 +330,7 @@ mod tests {
         Progress {
             db,
             scope: scope.into(),
+            merge: "base".into(),
             head: head.into(),
         }
     }
@@ -322,6 +410,7 @@ mod tests {
         let progress = Progress {
             db,
             scope: "pr".into(),
+            merge: "base".into(),
             head: "abc".into(),
         };
         progress.set(&f, true).unwrap();
@@ -344,5 +433,91 @@ mod tests {
             .unwrap());
         progress.set(&f, false).unwrap();
         assert!(!progress.viewed(&f).unwrap());
+    }
+
+    #[test]
+    fn box_undo_preserves_shared_rows_and_explicit_file_progress_across_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("progress.db");
+        let first = persisted(&path, "review", "head");
+        let other = persisted(&path, "review", "head");
+        let files = vec![file()];
+        let patches = vec![crate::canvas::model::patch_text(&files[0].patch)];
+        let all = patches[0].review_rows();
+        let write = |p: &Progress, key: &str, rows: &[usize], flag: bool| {
+            let item = BoxReview {
+                key: key.into(),
+                file: Some(0),
+                rows: rows.into(),
+            };
+            p.set_box(&item, &files, &patches, flag)
+                .unwrap()
+                .remove(0)
+                .1
+        };
+
+        first.set_rows(&files[0], all, &[2], true).unwrap();
+        assert_eq!(
+            write(&first, "one", &[0, 1], true),
+            HashSet::from([0, 1, 2])
+        );
+        assert_eq!(write(&other, "two", &[1, 2, 3], true).len(), 4);
+        assert_eq!(other.approved_boxes().unwrap().len(), 2);
+        assert_eq!(
+            write(&first, "one", &[0, 1], false),
+            HashSet::from([1, 2, 3])
+        );
+        assert_eq!(write(&first, "two", &[1, 2, 3], false), HashSet::from([2]));
+        assert!(other.approved_boxes().unwrap().is_empty());
+        first.set(&files[0], true).unwrap();
+        write(&first, "one", &[0, 1], true);
+        assert_eq!(write(&other, "one", &[0, 1], false).len(), 4);
+        write(&first, "one", &[0, 1], true);
+        other.set(&files[0], false).unwrap();
+        assert!(first.approved_boxes().unwrap().is_empty());
+        assert!(first.approved_rows(&files[0], all).unwrap().is_empty());
+    }
+
+    #[test]
+    fn context_box_records_approval_and_box_rows_are_bound_to_the_comparison_and_patch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("progress.db");
+        let p = persisted(&path, "pr", "head");
+        let files = [file()];
+        let patches = [crate::canvas::model::patch_text(&files[0].patch)];
+        let all = patches[0].review_rows();
+        let context = BoxReview {
+            key: "unchanged".into(),
+            file: None,
+            rows: vec![],
+        };
+        let changed = BoxReview {
+            key: "edited".into(),
+            file: Some(0),
+            rows: vec![0, 1],
+        };
+        assert!(p
+            .set_box(&context, &files, &patches, true)
+            .unwrap()
+            .is_empty());
+        p.set_box(&changed, &files, &patches, true).unwrap();
+        drop(p);
+        let reopened = persisted(&path, "pr", "head");
+        assert_eq!(
+            reopened.approved_boxes().unwrap(),
+            HashSet::from([context.key.clone(), changed.key])
+        );
+        assert_eq!(reopened.approved_rows(&files[0], all).unwrap().len(), 2);
+        let mut new_file = files[0].clone();
+        new_file.patch.push_str("+another\n");
+        assert!(reopened.approved_rows(&new_file, all).unwrap().is_empty());
+        let new_head = persisted(&path, "pr", "other-head");
+        assert!(new_head.approved_boxes().unwrap().is_empty());
+        let mut new_base = persisted(&path, "pr", "head");
+        new_base.merge = "new-base".into();
+        assert!(new_base.approved_boxes().unwrap().is_empty());
+        assert!(new_base.approved_rows(&files[0], all).unwrap().is_empty());
+        reopened.set_box(&context, &files, &patches, false).unwrap();
+        assert_eq!(reopened.approved_boxes().unwrap().len(), 1);
     }
 }

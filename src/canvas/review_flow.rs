@@ -1,4 +1,4 @@
-use super::Canvas;
+use super::{box_review::BoxReview, Canvas, FilePatch, PatchText};
 use gtk::prelude::*;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -289,6 +289,7 @@ fn flow_grid(steps: &[Step]) -> Result<Vec<(usize, usize)>, String> {
 pub(super) struct ReviewFlow {
     pub titles: Vec<String>,
     pub graphs: Vec<Option<Graph>>,
+    pub box_reviews: Vec<Vec<BoxReview>>,
     pub step_nodes: Vec<Vec<Option<String>>>,
     pub grid: Vec<Vec<(usize, usize)>>,
     pub parents: Vec<Vec<Option<usize>>>,
@@ -302,6 +303,35 @@ pub(super) struct ReviewFlow {
 }
 
 impl ReviewFlow {
+    pub(super) fn load(
+        bytes: &[u8],
+        merge: &str,
+        head: &str,
+        paths: &HashMap<String, usize>,
+        files: &[FilePatch],
+        patches: &[PatchText],
+    ) -> Result<Self, String> {
+        let mut flow = Self::parse(bytes, merge, head, paths)?;
+        flow.box_reviews = flow
+            .graphs
+            .iter()
+            .zip(&flow.titles)
+            .enumerate()
+            .map(|(index, (graph, title))| {
+                let Some(graph) = graph else {
+                    return Vec::new();
+                };
+                let flow_key = BoxReview::flow_key(title, index, graph);
+                graph
+                    .nodes
+                    .iter()
+                    .map(|node| BoxReview::new(&flow_key, node, files, patches, paths))
+                    .collect()
+            })
+            .collect();
+        Ok(flow)
+    }
+
     pub fn parse(
         bytes: &[u8],
         merge: &str,
@@ -394,6 +424,7 @@ impl ReviewFlow {
             links,
             titles,
             graphs,
+            box_reviews: Vec::new(),
             step_nodes,
             grid,
             parents,
@@ -441,8 +472,9 @@ impl Canvas {
         if let Some(path) = path {
             match std::fs::read(path)
                 .map_err(|e| e.to_string())
-                .and_then(|bytes| ReviewFlow::parse(&bytes, merge, head, &self.paths))
-            {
+                .and_then(|bytes| {
+                    ReviewFlow::load(&bytes, merge, head, &self.paths, &self.files, &self.patches)
+                }) {
                 Ok(flow) => {
                     self.flow.replace(Some(flow));
                     button.set_label("Back to folders");

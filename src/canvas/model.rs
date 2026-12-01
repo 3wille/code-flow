@@ -108,9 +108,14 @@ impl PatchText {
         Some((row, kind))
     }
 
+    pub(super) fn source_line(&self, row: usize, old: bool) -> Option<usize> {
+        let line = self.source_lines.get(row)?[usize::from(!old)];
+        usize::try_from(line).ok().filter(|&n| n > 0)
+    }
+
     /// Keep the context local to this hunk: adjacent rendered rows may be
     /// separated by hundreds of source lines in a unified diff.
-    pub(super) fn excerpt_rows(&self, row: usize) -> std::ops::Range<usize> {
+    pub(super) fn section_rows(&self, row: usize) -> std::ops::Range<usize> {
         let next_hunk = self.section_starts.partition_point(|&start| start <= row);
         let first = self.section_starts[next_hunk - 1];
         let end = self
@@ -118,6 +123,11 @@ impl PatchText {
             .get(next_hunk)
             .copied()
             .unwrap_or(self.source_lines.len());
+        first..end
+    }
+
+    pub(super) fn excerpt_rows(&self, row: usize) -> std::ops::Range<usize> {
+        let std::ops::Range { start: first, end } = self.section_rows(row);
         if self.source_lines[first] == [0, 0] && self.review_rows.binary_search(&first).is_ok() {
             return first..end;
         }

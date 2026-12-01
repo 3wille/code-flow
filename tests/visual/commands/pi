@@ -70,6 +70,10 @@ for raw in sys.stdin:
                     ("Publish request", "Publish document", "handoff", "publish RPC"),
                     ("Publish document", "Publish request", "response", "published record"),
                 ]]}]}
+                draft["flows"][0]["steps"][0]["anchors"].insert(0, {
+                    "text": "export function prepareReview(document)", "kind": "call",
+                    "show": "Receive the document for review",
+                })
             send("response", command="prompt", success=True)
             send("message_update", assistantMessageEvent=dict(type="text_delta", delta=json.dumps(draft)))
             send("message_end", message=dict(role="assistant", model="fixture-author", provider="fixture"))

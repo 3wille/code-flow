@@ -168,8 +168,23 @@ pub fn help(parent: &gtk::Window) -> gtk::Window {
                     "Select the nearest file card in that direction and center it",
                 ),
                 ("Shift + ↑ ↓ ← →", "Scroll the map in that direction"),
-                ("V", "Toggle snippet approval in a flow, or Viewed on a file card"),
+                ("V", "Toggle Viewed on the selected file card"),
                 ("Ctrl + F", "Search inside the diffs"),
+            ],
+        ),
+        (
+            "Review a Flowgen diagram",
+            &[
+                (
+                    "← →",
+                    "Move between boxes at this level or follow a handoff",
+                ),
+                ("↓ / ↑", "Enter a called box or return to its caller"),
+                (
+                    "J / K",
+                    "Inspect the next or previous step in the selected box",
+                ),
+                ("V", "Approve the selected box or undo its approval"),
             ],
         ),
         (

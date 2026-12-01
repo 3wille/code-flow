@@ -194,8 +194,8 @@ def check_behavior_graph(command):
                       lambda: check.get_state_set().contains(Atspi.StateType.CHECKED) == checked)
                 return check
 
-            def approve(was_checked):
-                assert checkbox_state("Approve snippet", was_checked).do_action(0)
+            def box_count(done):
+                control("label", f"{done} / {len(graph['nodes'])} boxes approved")
 
             def patch_with(needle):
                 def locate():
@@ -213,47 +213,63 @@ def check_behavior_graph(command):
 
             activate("Pr · " + TITLE)
             activate("Review by flow")
+            box_count(int(reopened))
+            if not reopened:
+                # Navigation starts on the upper-left box with its detail closed.
+                xdo("key", "v")
+                checkbox_state("Approve box: Prepare review", True)
+                box_count(1)
+                xdo("key", "j")
+                control("label", "Receive the document for review")
+                xdo("key", "j")
+                control("label", "Prepare the review model")
+                xdo("key", "k")
+                control("label", "Receive the document for review")
+                xdo("key", "Down")
+                patch_with("return format(document.name);")
+                xdo("key", "Down")
+                patch_with("return name.trim();")
+                xdo("key", "Up", "Up", "Right")
+                patch_with("return publishRpc(document);")
+                box_count(1)
+                return
+
             activate("Prepare the review model")
             first = patch_with("return prepareModel(document);")
             assert "publishRpc(document)" not in first and "confirmationLabel" not in first
             assert not find(window, "check box", "File viewed")
-            if not reopened:
-                control("label", "0/6 changes approved")
-                approve(False)
-                control("label", "2/6 changes approved")
-                return
-
-            # The same diff lines carry their approval into a new app process,
-            # even when reached through a different node's related source.
-            control("label", "2/6 changes approved")
-            checkbox_state("Approve snippet", True)
+            checkbox_state("Approve box: Prepare review", True)
+            checkbox_state("Approve box: Confirm publication", False)
             activate("Format the document name")
             picker = control("combo box", "Source · model.ts")
             click(*midpoint(picker))
             xdo("key", "End", "Return")
             patch_with("return prepareModel(document);")
-            checkbox_state("Approve snippet", True)
-            control("label", "2/6 changes approved")
+            xdo("key","v")
+            box_count(1)
             activate("Request publication")
             patch_with("return publishRpc(document);")
-            approve(False)
-            control("label", "4/6 changes approved")
-            control("label", f"0 / {file_count} viewed")
-            pixels(MAIN).save(destination / "approved-snippet.png")
+            xdo("key", "v")
+            checkbox_state("Approve box: Confirm publication", True)
+            box_count(2)
+            control("label", f"0 / {file_count} files viewed")
+            pixels(MAIN).save(destination / "approved-box.png")
             full = control("toggle button", "Full file diff")
             assert full.do_action(0)
             patch_with("confirmationLabel")
             assert not find(window, "check box", "File viewed")
             xdo("key", "v")
-            control("label", f"0 / {file_count} viewed")
+            box_count(2)
             assert full.do_action(0)
-            activate("Next unreviewed")
+            activate("Review file changes")
             extra = patch_with('confirmationLabel = "Publish"')
             assert "return prepareModel(document);" not in extra
             control("label", "4/6 changes approved")
-            approve(False)
+            xdo("key", "v")
+            box_count(2)
+            activate("Approve shown changes")
             control("label", "6/6 changes approved · File viewed")
-            control("label", f"1 / {file_count} viewed")
+            control("label", f"1 / {file_count} files viewed")
             activate("Back to folders")
             control("label", f"✓ 1 / {len(PATHS)} viewed")
             title = control("label", "M  Review.tsx")
@@ -262,18 +278,21 @@ def check_behavior_graph(command):
             activate("Review by flow")
             activate("Prepare the review model")
             patch_with("return prepareModel(document);")
-            checkbox_state("Approve snippet", True)
+            checkbox_state("Approve box: Prepare review", True)
             xdo("key", "v")
-            control("label", "4/6 changes approved")
-            control("label", f"0 / {file_count} viewed")
+            box_count(1)
+            control("label", f"0 / {file_count} files viewed")
             activate("Close detail")
 
             def check_summaries():
                 for node in graph["nodes"]:
                     summary = control("label", node["summary"])
-                    heading = control("label", node["title"])
+                    heading = control("push button", "Select box: " + node["title"])
                     frame = summary.get_parent()
-                    assert frame == heading.get_parent().get_parent().get_parent()
+                    ancestor = heading.get_parent()
+                    while ancestor and ancestor != frame:
+                        ancestor = ancestor.get_parent()
+                    assert ancestor == frame
                     left, top, right, bottom = box(summary)
                     assert top < bottom <= box(heading)[1], node["title"]
                     # The final glyph of a wrapped sentence stays in its card.
@@ -304,7 +323,7 @@ def check_behavior_graph(command):
             xdo("key", "End", "Return")
             patch_with('it("publishes a document")')
             activate("Close detail")
-            control("label", "Prepare review")
+            control("push button", "Select box: Prepare review")
             assert not find(window, "check box", "Approve snippet")
             pixels(MAIN).save(destination / "authored-graph.png")
 

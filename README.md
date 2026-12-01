@@ -70,9 +70,11 @@ Enter the PR number and choose **Review by flow**. With **Use Pi** selected, Cod
 
 Start at the upper left. Follow the main sequence to the right and calls down into their implementations. Click a statement to open its snippet. The arrows show which data, condition or result crosses between operations. A statement can also show unchanged source for context. Use the detail pane’s picker to inspect an attached test, contract or translation.
 
-Choose **Approve snippet** or press **V** after reading the excerpt. Each added or removed line counts once across the review, even when snippets overlap or a file appears in several flows. A rename, mode change or binary update can also appear as a reviewable change. **Next unreviewed** takes you to remaining changes in the same file, including edits outside the flow diagram. **Full file diff** opens the entire patch for context. **Changed files** lists the files in the flow, including supporting patches.
+Use **← / →** to move between boxes at the same level or follow a handoff. **↓** enters a called box and **↑** returns to its caller. Within a box, **J / K** inspect the next or previous step. You can also click a box heading or a specific step.
 
-Code Flow marks the file **Viewed** when its last change is approved. Clear a snippet’s approval to reopen those changes. The file list shows ○ for unread, ◐ for partially approved and ✓ for viewed. Code Flow saves this progress locally across sessions. Existing Viewed files keep their status.
+Press **V** to approve the selected box. Its header shows the checkmark and the flow toolbar counts approved boxes. Press **V** again to undo. A box credits the changed lines represented by its steps in its source file. Overlapping lines count once toward the file. Linked tests, translations and other evidence can be opened and reviewed separately.
+
+Choose **Review file changes** to read the remaining edits in a file. **Approve shown changes** covers the displayed excerpt, and **Next unreviewed** finds the next one. **Changed files** also opens files without a step in the diagram. A file reaches **Viewed** when all its changes are covered. Progress is saved locally. Earlier file and snippet approvals carry forward, and boxes get a checkmark when you explicitly approve them.
 
 Clear **Use Pi** for the deterministic rules view. Tracked Flowgen diagrams with source anchors use the same interactive graph. Legacy exports and plain rules retain their file-based layout. **Back to folders** opens the folder map.
 

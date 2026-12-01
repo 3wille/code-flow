@@ -2,6 +2,7 @@
 //! handle accelerated, two-axis touchpad movement without rebuilding cards.
 mod behavior_graph;
 mod behavior_inspector;
+mod box_review;
 mod input;
 mod model;
 mod pan;
@@ -78,6 +79,7 @@ pub struct Canvas {
     paths: HashMap<String, usize>,
     progress: Progress,
     approved: RefCell<Vec<HashSet<usize>>>,
+    approved_boxes: RefCell<HashSet<String>>,
     viewed: RefCell<HashSet<usize>>,
     open: Option<OpenFile>,
     changed: RefCell<Option<Box<dyn Fn()>>>,
@@ -120,7 +122,8 @@ impl Canvas {
         bundle: Option<&[u8]>,
         open: Option<OpenFile>,
     ) -> Result<Rc<Self>, String> {
-        let progress = Progress::open(scope, head)?;
+        let progress = Progress::open(scope, merge, head)?;
+        let approved_boxes = progress.approved_boxes().map_err(|e| e.to_string())?;
         let mut viewed = HashSet::new();
         let mut approved = Vec::with_capacity(files.len());
         let patches: Vec<_> = files.iter().map(|f| patch_text(&f.patch)).collect();
@@ -135,7 +138,9 @@ impl Canvas {
             paths.insert(f.path.clone(), i);
         }
         let flow = bundle
-            .map(|bytes| review_flow::ReviewFlow::parse(bytes, merge, head, &paths))
+            .map(|bytes| {
+                review_flow::ReviewFlow::load(bytes, merge, head, &paths, &files, &patches)
+            })
             .transpose()?;
         let widget = gtk::Box::new(V, 8);
         let tools = gtk::Box::new(H, 8);
@@ -324,6 +329,7 @@ impl Canvas {
             paths,
             progress,
             approved: RefCell::new(approved),
+            approved_boxes: RefCell::new(approved_boxes),
             viewed: RefCell::new(viewed),
             open,
             changed: RefCell::default(),
@@ -508,7 +514,7 @@ impl Canvas {
     }
     pub fn toggle_viewed(self: &Rc<Self>) {
         if let Some(graph) = self.behavior() {
-            graph.inspector.toggle_snippet();
+            graph.toggle_box(self);
             return;
         }
         // Resolve the active file at dispatch. A previous V or arrow in this
@@ -528,6 +534,70 @@ impl Canvas {
             self.approved.borrow()[i].len(),
             self.patches[i].review_rows().len(),
         )
+    }
+    pub fn shows_box_graph(&self) -> bool {
+        self.behavior().is_some()
+    }
+    pub fn navigate_step(self: &Rc<Self>, forward: bool) {
+        if let Some(graph) = self.behavior() {
+            graph.navigate_step(self, forward);
+        }
+    }
+    fn box_approved(&self, node: usize) -> bool {
+        self.flow
+            .borrow()
+            .as_ref()
+            .and_then(|f| f.box_reviews.get(self.graph_group.get()))
+            .and_then(|boxes| boxes.get(node))
+            .is_some_and(|b| self.approved_boxes.borrow().contains(&b.key))
+    }
+    fn all_box_progress(&self) -> Option<(usize, usize)> {
+        let flow = self.flow.borrow();
+        let groups = &flow.as_ref()?.box_reviews;
+        if groups.iter().filter(|g| !g.is_empty()).count() < 2 {
+            return None;
+        }
+        let markers = self.approved_boxes.borrow();
+        let done = groups
+            .iter()
+            .flatten()
+            .filter(|b| markers.contains(&b.key))
+            .count();
+        Some((done, groups.iter().map(Vec::len).sum()))
+    }
+    fn set_box_approved(&self, node: usize, value: bool) {
+        let flow = self.flow.borrow();
+        let Some(b) = flow
+            .as_ref()
+            .and_then(|f| f.box_reviews.get(self.graph_group.get()))
+            .and_then(|boxes| boxes.get(node))
+        else {
+            return;
+        };
+        match self.progress.set_box(b, &self.files, &self.patches, value) {
+            Ok(files) => {
+                if value {
+                    self.approved_boxes.borrow_mut().insert(b.key.clone());
+                } else {
+                    self.approved_boxes.borrow_mut().remove(&b.key);
+                }
+                for (index, rows) in files {
+                    self.update_approved_rows(index, rows);
+                }
+                self.refresh_review_controls();
+            }
+            Err(e) => self.review_error(&e),
+        }
+    }
+    fn review_error(&self, error: &rusqlite::Error) {
+        if let Some(graph) = self.behavior() {
+            graph.sync_progress(self);
+            graph.inspector.sync_viewed();
+            graph.show_progress_error(&error.to_string());
+        } else {
+            self.count
+                .set_text(&format!("Could not save review progress: {error}"));
+        }
     }
     fn review_rows_in(&self, i: usize, range: std::ops::Range<usize>) -> &[usize] {
         let rows = self.patches[i].review_rows();
@@ -559,22 +629,31 @@ impl Canvas {
         if rows.is_empty() {
             return;
         }
-        let approved = match self.progress.set_rows(&self.files[i], all, rows, value) {
-            Ok(approved) => approved,
-            Err(e) => {
-                if let Some(graph) = self.behavior() {
-                    graph.inspector.sync_viewed();
-                    graph.show_progress_error(&e.to_string());
-                }
-                return;
+        match self.progress.set_rows(&self.files[i], all, rows, value) {
+            Ok(approved) => {
+                self.update_approved_rows(i, approved);
+                self.refresh_review_controls();
             }
-        };
-        if approved.len() == all.len() {
+            Err(e) => self.review_error(&e),
+        }
+    }
+    fn update_approved_rows(&self, i: usize, approved: HashSet<usize>) {
+        if !approved.is_empty() && approved.len() == self.patches[i].review_rows().len() {
             self.viewed.borrow_mut().insert(i);
         } else {
             self.viewed.borrow_mut().remove(&i);
         }
         self.approved.borrow_mut()[i] = approved;
+    }
+    fn reload_box_markers(&self) {
+        match self.progress.approved_boxes() {
+            Ok(markers) => {
+                self.approved_boxes.replace(markers);
+            }
+            Err(e) => self.review_error(&e),
+        }
+    }
+    fn refresh_review_controls(&self) {
         if let Some(graph) = self.behavior() {
             graph.sync_progress(self);
             graph.inspector.sync_viewed();
@@ -592,6 +671,7 @@ impl Canvas {
             self.update_location();
             return;
         }
+        self.reload_box_markers();
         self.approved.borrow_mut()[i] = if value {
             self.patches[i].review_rows().iter().copied().collect()
         } else {
