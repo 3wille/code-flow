@@ -61,13 +61,13 @@ for raw in sys.stdin:
                          "published: true", "return", "Return the published document",
                          related=[dict(file=paths["model.spec.ts"], label="Publishing test",
                                        text='it("publishes a document")')]),
-                ], "edges": [dict(zip(("from", "to", "kind", "label"), values)) for values in [
-                    ("Prepare review", "Prepare model", "call", "document"),
+                ], "edges": [dict(zip(("from", "to", "kind", "label", "fromAnchor"), values)) for values in [
+                    ("Prepare review", "Prepare model", "call", "document", 1),
                     ("Prepare model", "Format name", "call", "name"),
                     ("Format name", "Prepare model", "return", "trimmed name"),
                     ("Prepare model", "Prepare review", "return", "review model"),
-                    ("Confirm publication", "Publish request", "call", "confirmed document"),
-                    ("Publish request", "Publish document", "handoff", "publish RPC"),
+                    ("Confirm publication", "Publish request", "call", "confirmed document", 0),
+                    ("Publish request", "Publish document", "handoff", "publish RPC", 0),
                     ("Publish document", "Publish request", "response", "published record"),
                 ]]}]}
                 draft["flows"][0]["steps"][0]["anchors"].insert(0, {

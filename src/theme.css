@@ -105,3 +105,11 @@ button.behavior-edge-label { background-color: @cf_bg; border: none; min-height:
 button.behavior-edge-label label { color: @cf_text_dim; }
 button.behavior-edge-label:hover { background-color: @cf_user_bg; }
 button.behavior-edge-label:hover label { color: @cf_accent; }
+.behavior-branch-group { border-bottom: 1px solid alpha(@cf_line, 0.50); }
+button.behavior-outlet { min-height: 0; min-width: 0; padding: 1px 7px 2px; border-width: 0; border-radius: 3px; background: transparent; }
+button.behavior-outlet:hover, button.behavior-outlet:focus { background: @cf_hover; }
+label.behavior-outlet-name { font-weight: bold; }
+button label.branch-accent, button.behavior-edge-label label.branch-accent { color: @cf_accent; }
+button label.branch-purple, button.behavior-edge-label label.branch-purple { color: @cf_purple; }
+button label.branch-active_tab, button.behavior-edge-label label.branch-active_tab { color: @cf_active_tab; }
+button label.branch-good, button.behavior-edge-label label.branch-good { color: @cf_good; }

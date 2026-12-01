@@ -128,7 +128,7 @@ export function pinnedGraphSource(root, merge, head, oldPaths = new Map()) {
  */
 export function resolveDiagramGraph(def, readSource, changedPaths) {
     if (!Array.isArray(def.steps) || !def.steps.length) throw Error('Expected Flowgen steps')
-    const ids = new Set(), cells = new Set(), sources = new Map()
+    const anchorCounts = new Map(), cells = new Set(), sources = new Map()
     function locate(file, spec, symbol) {
         const side = spec.side ?? 'head'
         if (side !== 'head' && side !== 'base') throw Error('Unknown anchor side in ' + file)
@@ -155,8 +155,7 @@ export function resolveDiagramGraph(def, readSource, changedPaths) {
         if (![sequence, depth].every((v) => Number.isSafeInteger(v) && v >= 0 && v <= 4096))
             throw Error('Invalid Flowgen position for ' + id)
         const cell = sequence + ':' + depth
-        if (ids.has(id) || cells.has(cell)) throw Error('Repeated node id or grid position: ' + id)
-        ids.add(id)
+        if (anchorCounts.has(id) || cells.has(cell)) throw Error('Repeated node id or grid position: ' + id)
         cells.add(cell)
         if (step.layer != null && typeof step.layer !== 'string') throw Error('Invalid layer in ' + id)
         if (!Array.isArray(step.anchors) || !step.anchors.length) throw Error('No anchors in ' + id)
@@ -175,17 +174,24 @@ export function resolveDiagramGraph(def, readSource, changedPaths) {
             })
             return { kind, show: textField(spec.show ?? location.source, 'statement'), ...location, related }
         })
+        anchorCounts.set(id, anchors.length)
         const title = textField(step.title ?? id, 'node title')
         const node = { id, title, layer: step.layer ?? '', file, sequence, depth, anchors }
         const summary = nodeSummary(step, title)
         if (summary) node.summary = summary
         return node
     })
-    const edges = (def.edges ?? []).map(({ from, to, kind = 'sequence', label = '' }) => {
-        if (!ids.has(from) || !ids.has(to)) throw Error('Unknown edge endpoint: ' + from + ' → ' + to)
+    const edges = (def.edges ?? []).map(({ from, to, kind = 'sequence', label = '', fromAnchor }) => {
+        if (!anchorCounts.has(from) || !anchorCounts.has(to)) throw Error('Unknown edge endpoint: ' + from + ' → ' + to)
         if (!edgeKinds.has(kind)) throw Error('Unknown Flowgen edge kind: ' + kind)
         if (typeof label !== 'string') throw Error('Expected an edge label for ' + from)
-        return { from, to, kind, label }
+        const edge = { from, to, kind, label }
+        if (fromAnchor !== undefined) {
+            if (!Number.isSafeInteger(fromAnchor) || fromAnchor < 0 || fromAnchor >= anchorCounts.get(from))
+                throw Error('Invalid fromAnchor for ' + from + ' → ' + to + ': ' + fromAnchor)
+            edge.fromAnchor = fromAnchor
+        }
+        return edge
     })
     return { nodes, edges }
 }

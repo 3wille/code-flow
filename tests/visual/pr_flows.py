@@ -223,6 +223,11 @@ def check_behavior_graph(command):
                 control("label", "Receive the document for review")
                 xdo("key", "j")
                 control("label", "Prepare the review model")
+                activate("Follow Prepare the review model to Prepare model")
+                patch_with("return format(document.name);")
+                xdo("key", "Up")
+                control("label", "Receive the document for review")
+                xdo("key", "j")
                 xdo("key", "k")
                 control("label", "Receive the document for review")
                 xdo("key", "Down")
@@ -301,12 +306,35 @@ def check_behavior_graph(command):
                     assert left <= glyph.x < right and top <= glyph.y < bottom, node["title"]
 
             check_summaries()
+            def check_outlet_alignment():
+                activate("Select box: Prepare review")
+                activate("Close detail")
+                xdo("mousemove", 1, 1)
+                port = control("push button", "Follow Prepare the review model to Prepare model")
+                heading = control("push button", "Select box: Prepare review")
+                source = next(n for n in graph["nodes"] if n["title"] == "Prepare review")
+                summary = control("label", source["summary"])
+                # This exit uses the second anchor's purple ink in either theme.
+                # Inspect the painted rail, since pre-allocation row estimates drift at zoom.
+                def rail_meets_port():
+                    x = box(summary.get_parent())[2] + 5
+                    _, y = midpoint(port)
+                    patch = pixels(MAIN).crop((x, y - 2, x + 4, y + 3))
+                    return any(b > r + 24 and r > g + 18 for r, g, b in patch.getdata())
+                try:
+                    until("connector is detached from its source button", rail_meets_port)
+                except AssertionError:
+                    print("source frame / outlet / header", box(summary.get_parent()), box(port), box(heading))
+                    pixels(MAIN).save(destination / "branch-alignment-failure.png")
+                    raise
+            check_outlet_alignment()
             for payload in ("↓ document", "→ publish RPC", "← published record"):
                 edge = control("push button", payload)
                 until("edge caption ellipsized to a few pixels: " + payload,
                       lambda: box(edge)[2] - box(edge)[0] >= 5 * len(payload))
             activate("−")
             check_summaries()
+            check_outlet_alignment()
             activate("85%")
             activate("Send the publish request")
             patch_with('backend.request("publish", document)')

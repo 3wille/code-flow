@@ -137,6 +137,10 @@ pub(super) struct GraphEdge {
     pub to: String,
     pub kind: String,
     pub label: String,
+    /// Index within the source node's authored statements. Older diagrams
+    /// specify only a node-to-node connection.
+    #[serde(rename = "fromAnchor")]
+    pub from_anchor: Option<usize>,
 }
 
 impl Graph {
@@ -190,7 +194,7 @@ impl Graph {
     }
 
     fn validate(&self, steps: &[Step], paths: &HashMap<String, usize>) -> Result<(), String> {
-        let mut ids = HashSet::new();
+        let mut anchor_counts = HashMap::new();
         let mut cells = HashSet::new();
         if self.nodes.is_empty() {
             return Err("Flow graph has no behavior nodes".into());
@@ -199,7 +203,7 @@ impl Graph {
             if node.id.trim().is_empty()
                 || node.title.trim().is_empty()
                 || node.file.trim().is_empty()
-                || !ids.insert(&node.id)
+                || anchor_counts.insert(&node.id, node.anchors.len()).is_some()
                 || !cells.insert((node.sequence, node.depth))
                 || node.anchors.is_empty()
             {
@@ -225,8 +229,8 @@ impl Graph {
             }
         }
         for edge in &self.edges {
-            if !ids.contains(&edge.from)
-                || !ids.contains(&edge.to)
+            if !anchor_counts.contains_key(&edge.from)
+                || !anchor_counts.contains_key(&edge.to)
                 || !matches!(
                     edge.kind.as_str(),
                     "call" | "return" | "handoff" | "response" | "sequence"
@@ -237,9 +241,17 @@ impl Graph {
                     edge.from, edge.to
                 ));
             }
+            if let Some(row) = edge.from_anchor {
+                if row >= anchor_counts[&edge.from] {
+                    return Err(format!(
+                        "Unknown source anchor {row} on connection {} → {}",
+                        edge.from, edge.to
+                    ));
+                }
+            }
         }
         for node in steps.iter().filter_map(|step| step.node.as_ref()) {
-            if !ids.contains(node) {
+            if !anchor_counts.contains_key(node) {
                 return Err(format!("Unknown behavior node for review files: {node}"));
             }
         }
@@ -565,6 +577,40 @@ mod tests {
         bundle["flows"][0]["graph"]["nodes"][0]["anchors"][0]["related"][0]["file"] =
             json!("missing");
         assert!(parse(&bundle).is_err());
+    }
+
+    #[test]
+    fn calls_bind_to_the_authored_case_or_remain_box_level() {
+        let node = |id, col, cases: &[&str]| {
+            let anchors = cases
+                .iter()
+                .enumerate()
+                .map(|(i, show)| json!({"kind":"if", "line": i + 1, "show": show}))
+                .collect::<Vec<_>>();
+            json!({"id":id,"title":id,"file":"shared.ts","layer":"Service","depth":0,
+                "sequence":col,"anchors":anchors})
+        };
+        let mut json = json!({"nodes":[node("choose",0,&["Eligible","Already pending"]),
+            node("claim",1,&["Claim request"]),node("resume",2,&["Resume request"])],
+            "edges":[{"from":"choose","to":"claim","kind":"call","label":"pending","fromAnchor":1},
+                     {"from":"choose","to":"resume","kind":"call","label":"pending","fromAnchor":1},
+                     {"from":"choose","to":"resume","kind":"call","label":"Eligible"}]});
+        let graph: Graph = serde_json::from_value(json.clone()).unwrap();
+        graph.validate(&[], &HashMap::new()).unwrap();
+        assert_eq!(
+            graph
+                .edges
+                .iter()
+                .map(|e| e.from_anchor)
+                .collect::<Vec<_>>(),
+            [Some(1), Some(1), None]
+        );
+        json["edges"][0]["fromAnchor"] = json!(2);
+        let invalid: Graph = serde_json::from_value(json).unwrap();
+        assert!(invalid
+            .validate(&[], &HashMap::new())
+            .unwrap_err()
+            .contains("source anchor 2"));
     }
 
     #[test]

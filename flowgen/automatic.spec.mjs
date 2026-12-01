@@ -133,7 +133,7 @@ test('tracked graph keeps unchanged glue, cross-runtime handoff and statement-sp
             { side: 'base', text: 'throw UnknownError()', kind: 'error', show: 'Previously generic' },
         ] },
     ], edges: [
-        { from: 'Submit', to: 'RPC', kind: 'call', label: 'draft' },
+        { from: 'Submit', to: 'RPC', fromAnchor: 0, kind: 'call', label: 'draft' },
         { from: 'RPC', to: 'API', kind: 'handoff', label: 'submit RPC' },
         { from: 'API', to: 'RPC', kind: 'response', label: 'conflict' },
         { from: 'RPC', to: 'Submit', kind: 'return', label: 'typed error' },
@@ -199,4 +199,26 @@ test('anchor checks handle repeated text, scoped source, invalid evidence and ed
     assert.throws(() => resolve({ file: '../escape' }), /repository-relative/)
     assert.throws(() => resolve({ symbol: 'two' }, [{ from: 'Load', to: 'Missing', kind: 'call' }]), /endpoint/)
     assert.throws(() => resolve({ symbol: 'two' }, [{ from: 'Load', to: 'Load', kind: 'unknown' }]), /edge kind/)
+})
+
+test('calls from several cases keep their verified source row independent of edge order', () => {
+    const source = () => 'if (match) reuse()\nif (changed) replace()\nclaim()\nresume()\n'
+    const steps = [
+        { id: 'Choose', file: 'choose.ts', sequence: 0, depth: 0,
+          anchors: ['if (match)', 'if (changed)'] },
+        { id: 'Claim', file: 'change.ts', sequence: 0, depth: 1, anchors: ['claim()'] },
+        { id: 'Resume', file: 'change.ts', sequence: 1, depth: 1, anchors: ['resume()'] },
+    ]
+    const edges = [
+        { from: 'Choose', to: 'Resume', kind: 'call', label: 'changed', fromAnchor: 1 },
+        { from: 'Choose', to: 'Claim', kind: 'call', label: 'before resuming', fromAnchor: 1 },
+        { from: 'Claim', to: 'Choose', kind: 'return', label: 'claim result' },
+    ]
+    const resolve = edges => resolveDiagramGraph({ steps, edges }, source, new Set())
+    assert.deepEqual(resolve(edges).edges, edges)
+    for (const fromAnchor of [-1, 2, 1.5, '1', null]) {
+        assert.throws(() => resolve([{ ...edges[0], fromAnchor }]), /Invalid fromAnchor for Choose → Resume/)
+    }
+    // The reverse edge has a different source box with just one anchor.
+    assert.throws(() => resolve([{ ...edges[2], fromAnchor: 1 }]), /Invalid fromAnchor for Claim → Choose/)
 })

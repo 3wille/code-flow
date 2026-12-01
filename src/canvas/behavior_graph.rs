@@ -1,5 +1,5 @@
 use super::behavior_inspector::BehaviorInspector;
-use super::review_flow::{Graph, GraphNode, ReviewFlow};
+use super::review_flow::{Graph, ReviewFlow};
 use super::*;
 use crate::theme;
 
@@ -27,6 +27,7 @@ pub(super) struct BehaviorGraph {
     selected: Cell<Option<(usize, usize)>>,
     before_detail_height: Cell<Option<f64>>,
     cards: RefCell<Vec<NodeCard>>,
+    connectors: RefCell<Option<gtk::DrawingArea>>,
     pub(super) inspector: Rc<BehaviorInspector>,
 }
 
@@ -34,7 +35,39 @@ struct NodeCard {
     widget: gtk::Box,
     approved: gtk::CheckButton,
     rows: Vec<gtk::Button>,
+    outlets: Vec<(usize, usize, gtk::Button)>,
+    outlet_centers: HashMap<usize, f64>,
     rect: Rect,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectionFocus {
+    Edge(usize),
+    Step(usize, usize),
+}
+
+#[derive(Default)]
+struct ConnectionHighlight {
+    hover: Cell<Option<ConnectionFocus>>,
+    keyboard: Cell<Option<ConnectionFocus>>,
+}
+
+fn watch_connection(
+    button: &gtk::Button,
+    focus: ConnectionFocus,
+    active: &Rc<ConnectionHighlight>,
+    area: &gtk::DrawingArea,
+) {
+    button.connect_state_flags_changed(glib::clone!(@weak area, @strong active => move |b, _| {
+        for (state, applies) in [
+            (&active.hover, b.state_flags().contains(gtk::StateFlags::PRELIGHT)),
+            (&active.keyboard, matches!(focus, ConnectionFocus::Edge(_)) && b.has_visible_focus()),
+        ] {
+            if applies { state.set(Some(focus)); }
+            else if state.get() == Some(focus) { state.set(None); }
+        }
+        area.queue_draw();
+    }));
 }
 
 fn label(text: &str, class: &str) -> gtk::Label {
@@ -48,6 +81,12 @@ fn style(widget: &impl IsA<gtk::Widget>, css: &gtk::CssProvider) {
     widget
         .style_context()
         .add_provider(css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+}
+
+fn branch_color(label: &gtk::Label, anchor: usize) {
+    label
+        .style_context()
+        .add_class(&format!("branch-{}", routes::branch_ink(anchor)));
 }
 
 fn nav_key(key: &str, name: &str) -> gtk::Button {
@@ -69,7 +108,7 @@ fn scale_styles(z: f64) -> gtk::CssProvider {
          .behavior-summary {{ font-size: {}px; padding: {}px {}px; }}
          .behavior-row {{ padding: {}px {}px; }}
          .behavior-node-head {{ padding: {}px {}px; }}
-         .behavior-edge-label label {{ font-size: {}px; }}
+         .behavior-edge-label label, .behavior-outlet label {{ font-size: {}px; }}
          .behavior-depth {{ font-size: {}px; }}",
         px(17.), px(11.), px(14.), px(14.), px(7.), px(10.), px(4.), px(8.), px(8.), px(10.), px(12.), px(11.)
     ))
@@ -227,6 +266,7 @@ impl BehaviorGraph {
             selected: None.into(),
             before_detail_height: None.into(),
             cards: RefCell::default(),
+            connectors: RefCell::default(),
             inspector,
         }
     }
@@ -240,6 +280,7 @@ impl BehaviorGraph {
         if !rich {
             self.inspector.close();
             self.cards.borrow_mut().clear();
+            self.connectors.take();
         }
     }
 
@@ -383,10 +424,11 @@ impl BehaviorGraph {
     fn node_card(
         &self,
         c: &Rc<Canvas>,
-        node: &GraphNode,
+        graph: &Graph,
         index: usize,
         css: &gtk::CssProvider,
     ) -> NodeCard {
+        let node = &graph.nodes[index];
         let z = c.zoom.get();
         let px = |n: f64| (n * z).round().max(1.) as i32;
         let width = px(432.);
@@ -458,6 +500,7 @@ impl BehaviorGraph {
         head.pack_end(&approved, false, false, 0);
         frame.pack_start(&head, false, false, 0);
         let mut rows = Vec::new();
+        let mut outlets = Vec::new();
         for (a, anchor) in node.anchors.iter().enumerate() {
             let b = gtk::Button::new();
             theme::style(&b, "behavior-row");
@@ -518,21 +561,61 @@ impl BehaviorGraph {
             b.connect_clicked(glib::clone!(@weak c => move |_| {
                 if let Some(g)=c.behavior() {g.select(&c,index,a,false);}
             }));
-            frame.pack_start(&b, false, false, 0);
+            let mut outgoing = graph
+                .edges
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.from == node.id && e.from_anchor == Some(a))
+                .peekable();
+            if outgoing.peek().is_some() {
+                let group = gtk::Box::new(V, 0);
+                theme::style(&group, "behavior-branch-group");
+                group.pack_start(&b, false, false, 0);
+                for (e, edge) in outgoing {
+                    let Some(to) = graph.nodes.iter().position(|n| n.id == edge.to) else {
+                        continue;
+                    };
+                    let target = &graph.nodes[to].title;
+                    let port = gtk::Button::new();
+                    theme::style(&port, "behavior-outlet");
+                    port.set_halign(gtk::Align::End);
+                    let dest = label(&format!("{target}  →"), "behavior-outlet-name");
+                    dest.set_ellipsize(pango::EllipsizeMode::Middle);
+                    dest.set_max_width_chars(36);
+                    style(&dest, css);
+                    branch_color(&dest, a);
+                    port.add(&dest);
+                    port.set_tooltip_text(Some(&format!(
+                        "{} → {target}\n{}",
+                        anchor.show, edge.label
+                    )));
+                    if let Some(accessible) = port.accessible() {
+                        accessible.set_name(&format!("Follow {} to {target}", anchor.show));
+                    }
+                    port.connect_clicked(glib::clone!(@weak c => move |_| {
+                        if let Some(g) = c.behavior() { g.select_box(&c, to); }
+                    }));
+                    group.pack_start(&port, false, false, 0);
+                    outlets.push((e, a, port));
+                }
+                frame.pack_start(&group, false, false, 0);
+            } else {
+                frame.pack_start(&b, false, false, 0);
+            }
             rows.push(b);
         }
         frame.show_all();
-        let height = frame.preferred_height_for_width(width).1;
-        frame.set_size_request(width, height);
         NodeCard {
             widget: frame,
             approved,
             rows,
+            outlets,
+            outlet_centers: HashMap::new(),
             rect: Rect {
                 x: 0.,
                 y: 0.,
                 w: width.into(),
-                h: height.into(),
+                h: 0.,
             },
         }
     }
@@ -550,25 +633,85 @@ impl BehaviorGraph {
         for child in board.children() {
             board.remove(&child);
         }
+        let area = gtk::DrawingArea::new();
+        area.set_has_window(false);
+        board.put(&area, 0, 0);
+        self.connectors.replace(Some(area.clone()));
         let mut cards = graph
             .nodes
             .iter()
             .enumerate()
-            .map(|(i, n)| self.node_card(c, n, i, &css))
+            .map(|(i, _)| self.node_card(c, graph, i, &css))
             .collect::<Vec<_>>();
+        // Measure with the review window's actual font and theme, including wrapped
+        // statements and outlet buttons. The GTK layout owns the final pixel positions.
+        for card in &mut cards {
+            board.put(&card.widget, 0, 0);
+            let width = card.rect.w as i32;
+            let height = card.widget.preferred_height_for_width(width).1;
+            card.widget.set_size_request(width, height);
+            card.widget
+                .size_allocate(&gtk::Allocation::new(0, 0, width, height));
+            card.rect.h = height.into();
+            for (order, (e, _, port)) in card.outlets.iter().enumerate() {
+                // Before realization only the vertical order matters for assigning tracks.
+                let center = port
+                    .translate_coordinates(&card.widget, 0, port.allocated_height() / 2)
+                    .map_or(order as f64, |(_, y)| f64::from(y));
+                card.outlet_centers.insert(*e, center);
+            }
+        }
         let scene = routes::arrange(graph, &mut cards, z);
-        let area = gtk::DrawingArea::new();
-        area.set_has_window(false);
         area.set_size_request(scene.width, scene.height);
-        let paths = scene.lines;
-        let active_edge = Rc::new(Cell::new(None));
-        area.connect_draw(glib::clone!(@strong active_edge => move |w, ctx| {
-            for (index,route) in paths.iter().enumerate() {
-                route.draw(w, ctx, z, active_edge.get().map(|i| i==index));
+        let highlight = Rc::new(ConnectionHighlight::default());
+        let mut ports = HashMap::new();
+        for (n, card) in cards.iter().enumerate() {
+            let mut watched = HashSet::new();
+            for (e, a, port) in &card.outlets {
+                ports.insert(*e, ((n, *a), port.downgrade()));
+                watch_connection(port, ConnectionFocus::Edge(*e), &highlight, &area);
+                port.connect_size_allocate(
+                    glib::clone!(@weak area => move |_, _| area.queue_draw()),
+                );
+                if watched.insert(*a) {
+                    watch_connection(
+                        &card.rows[*a],
+                        ConnectionFocus::Step(n, *a),
+                        &highlight,
+                        &area,
+                    );
+                }
+            }
+        }
+        let paths = RefCell::new(scene.lines);
+        area.connect_draw(glib::clone!(@strong highlight, @weak c => @default-return glib::Propagation::Proceed, move |w, ctx| {
+            let selected = c.behavior().and_then(|g| {
+                if !g.inspector.widget.is_visible() || g.inspector.in_file_review() { return None; }
+                let pair = g.selected.get()?;
+                ports.values().any(|(source,_)| *source == pair).then_some(ConnectionFocus::Step(pair.0,pair.1))
+            });
+            let focus = highlight.hover.get().or(highlight.keyboard.get()).or(selected);
+            let mut lines = paths.borrow_mut();
+            for (index, (_, port)) in &ports {
+                if let Some(port) = port.upgrade() {
+                    if let Some((_, y)) = port.translate_coordinates(w, 0, port.allocated_height()/2) {
+                        lines[*index].align_outlet(f64::from(y));
+                    }
+                }
+            }
+            let active = |i| match focus {
+                Some(ConnectionFocus::Edge(edge)) => i == edge,
+                Some(ConnectionFocus::Step(n, a)) => ports.get(&i).is_some_and(|(source,_)| *source == (n,a)),
+                None => false,
+            };
+            for (_, route) in lines.iter().enumerate().filter(|(i,_)| !active(*i)) {
+                route.draw(w, ctx, z, focus.map(|_| false));
+            }
+            for (_, route) in lines.iter().enumerate().filter(|(i,_)| active(*i)) {
+                route.draw(w, ctx, z, Some(true));
             }
             glib::Propagation::Proceed
         }));
-        board.put(&area, 0, 0);
         c.bind_input(&area, None);
         for (depth, y) in scene.levels {
             let text = if depth == 0 {
@@ -583,18 +726,15 @@ impl BehaviorGraph {
         for (index, caption) in scene.captions.into_iter().enumerate() {
             let b = gtk::Button::with_label(&caption.text);
             b.set_tooltip_text(Some(&caption.tip));
-            b.connect_state_flags_changed(glib::clone!(@weak area, @strong active_edge => move |b, _| {
-                let active=b.state_flags().intersects(gtk::StateFlags::PRELIGHT | gtk::StateFlags::FOCUSED);
-                if active || active_edge.get()==Some(index) {
-                    active_edge.set(active.then_some(index));
-                    area.queue_draw();
-                }
-            }));
+            watch_connection(&b, ConnectionFocus::Edge(index), &highlight, &area);
             theme::style(&b, "behavior-edge-label");
             if let Some(child) = b.child() {
                 style(&child, &css);
             }
             if let Some(l) = b.child().and_then(|w| w.downcast::<gtk::Label>().ok()) {
+                if let Some(a) = graph.edges[index].from_anchor {
+                    branch_color(&l, a);
+                }
                 let width = l.create_pango_layout(Some(&caption.text)).pixel_size().0 + 8;
                 let limit = (f64::from(caption.max_chars) * 7.8 * z) as i32;
                 b.set_size_request(width.min(limit).max(15), -1);
@@ -606,7 +746,7 @@ impl BehaviorGraph {
             board.put(&b, caption.x.round() as i32, caption.y.round() as i32);
         }
         for card in &cards {
-            board.put(
+            board.move_(
                 &card.widget,
                 card.rect.x.round() as i32,
                 card.rect.y.round() as i32,
@@ -620,6 +760,9 @@ impl BehaviorGraph {
     }
 
     pub(super) fn sync_navigation(&self, _c: &Canvas) {
+        if let Some(area) = self.connectors.borrow().as_ref() {
+            area.queue_draw();
+        }
         let target = self.selected.get();
         let inspecting_step =
             self.inspector.widget.is_visible() && !self.inspector.in_file_review();

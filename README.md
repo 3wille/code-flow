@@ -72,6 +72,8 @@ Start at the upper left. Follow the main sequence to the right and calls down in
 
 Use **← / →** to move between boxes at the same level or follow a handoff. **↓** enters a called box and **↑** returns to its caller. Within a box, **J / K** inspect the next or previous step. You can also click a box heading or a specific step.
 
+When Flowgen identifies the statement behind a connection, its destination appears on that step with an outgoing arrow. Hover the step to trace all its connections, or hover a destination to trace just that route. Click the destination to jump to its box. A case can lead to several calls. Connections authored for a whole box keep their box-level arrows.
+
 Press **V** to approve the selected box. Its header shows the checkmark and the flow toolbar counts approved boxes. Press **V** again to undo. A box credits the changed lines represented by its steps in its source file. Overlapping lines count once toward the file. Linked tests, translations and other evidence can be opened and reviewed separately.
 
 Choose **Review file changes** to read the remaining edits in a file. **Approve shown changes** covers the displayed excerpt, and **Next unreviewed** finds the next one. **Changed files** also opens files without a step in the diagram. A file reaches **Viewed** when all its changes are covered. Progress is saved locally. Earlier file and snippet approvals carry forward, and boxes get a checkmark when you explicitly approve them.
