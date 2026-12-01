@@ -77,6 +77,7 @@ pub struct Canvas {
     navigation: RefCell<model::Navigation>,
     paths: HashMap<String, usize>,
     progress: Progress,
+    approved: RefCell<Vec<HashSet<usize>>>,
     viewed: RefCell<HashSet<usize>>,
     open: Option<OpenFile>,
     changed: RefCell<Option<Box<dyn Fn()>>>,
@@ -121,11 +122,16 @@ impl Canvas {
     ) -> Result<Rc<Self>, String> {
         let progress = Progress::open(scope, head)?;
         let mut viewed = HashSet::new();
+        let mut approved = Vec::with_capacity(files.len());
+        let patches: Vec<_> = files.iter().map(|f| patch_text(&f.patch)).collect();
         let mut paths = HashMap::new();
         for (i, f) in files.iter().enumerate() {
-            if progress.viewed(f).map_err(|e| e.to_string())? {
+            let all = patches[i].review_rows();
+            let rows = progress.approved_rows(f, all).map_err(|e| e.to_string())?;
+            if !all.is_empty() && rows.len() == all.len() {
                 viewed.insert(i);
             }
+            approved.push(rows);
             paths.insert(f.path.clone(), i);
         }
         let flow = bundle
@@ -286,7 +292,6 @@ impl Canvas {
         let split = gtk::Paned::new(V);
         split.pack1(&viewport, true, false);
         widget.pack_start(&split, true, true, 0);
-        let patches = files.iter().map(|f| patch_text(&f.patch)).collect();
         let natural_sizes = render::NaturalSizes::new(files.len());
         let canvas = Rc::new(Self {
             merge: merge.to_owned(),
@@ -318,6 +323,7 @@ impl Canvas {
             navigation: RefCell::default(),
             paths,
             progress,
+            approved: RefCell::new(approved),
             viewed: RefCell::new(viewed),
             open,
             changed: RefCell::default(),
@@ -488,15 +494,23 @@ impl Canvas {
     pub fn selection(&self) -> Option<Selection> {
         self.selection.borrow().clone()
     }
-    pub fn is_viewed(&self, path: &str) -> bool {
-        self.paths
-            .get(path)
-            .is_some_and(|i| self.viewed.borrow().contains(i))
+    pub fn file_review_marker(&self, i: usize) -> &'static str {
+        if self.viewed.borrow().contains(&i) {
+            "✓"
+        } else if self.approved.borrow()[i].is_empty() {
+            "○"
+        } else {
+            "◐"
+        }
     }
     pub fn on_viewed_changed(&self, callback: impl Fn() + 'static) {
         self.changed.replace(Some(Box::new(callback)));
     }
     pub fn toggle_viewed(self: &Rc<Self>) {
+        if let Some(graph) = self.behavior() {
+            graph.inspector.toggle_snippet();
+            return;
+        }
         // Resolve the active file at dispatch. A previous V or arrow in this
         // same burst may have advanced to a different card.
         self.after_zoom(|c| {
@@ -509,6 +523,67 @@ impl Canvas {
     fn set_viewed(self: &Rc<Self>, i: usize, value: bool) {
         self.after_zoom(move |c| c.apply_viewed(i, value));
     }
+    fn file_progress(&self, i: usize) -> (usize, usize) {
+        (
+            self.approved.borrow()[i].len(),
+            self.patches[i].review_rows().len(),
+        )
+    }
+    fn review_rows_in(&self, i: usize, range: std::ops::Range<usize>) -> &[usize] {
+        let rows = self.patches[i].review_rows();
+        let start = rows.partition_point(|&r| r < range.start);
+        let len = rows[start..].partition_point(|&r| r < range.end);
+        &rows[start..start + len]
+    }
+    fn snippet_progress(&self, i: usize, range: std::ops::Range<usize>) -> (usize, usize) {
+        let rows = self.review_rows_in(i, range);
+        let approved = self.approved.borrow();
+        (
+            rows.iter().filter(|r| approved[i].contains(r)).count(),
+            rows.len(),
+        )
+    }
+    fn next_unreviewed_row(&self, i: usize, from: usize) -> Option<usize> {
+        let rows = self.patches[i].review_rows();
+        let start = rows.partition_point(|&r| r < from);
+        let approved = self.approved.borrow();
+        rows[start..]
+            .iter()
+            .chain(&rows[..start])
+            .copied()
+            .find(|r| !approved[i].contains(r))
+    }
+    fn set_snippet_reviewed(&self, i: usize, range: std::ops::Range<usize>, value: bool) {
+        let all = self.patches[i].review_rows();
+        let rows = self.review_rows_in(i, range);
+        if rows.is_empty() {
+            return;
+        }
+        let approved = match self.progress.set_rows(&self.files[i], all, rows, value) {
+            Ok(approved) => approved,
+            Err(e) => {
+                if let Some(graph) = self.behavior() {
+                    graph.inspector.sync_viewed();
+                    graph.show_progress_error(&e.to_string());
+                }
+                return;
+            }
+        };
+        if approved.len() == all.len() {
+            self.viewed.borrow_mut().insert(i);
+        } else {
+            self.viewed.borrow_mut().remove(&i);
+        }
+        self.approved.borrow_mut()[i] = approved;
+        if let Some(graph) = self.behavior() {
+            graph.sync_progress(self);
+            graph.inspector.sync_viewed();
+        }
+        self.update_location();
+        if let Some(callback) = &*self.changed.borrow() {
+            callback();
+        }
+    }
     fn apply_viewed(self: &Rc<Self>, i: usize, value: bool) {
         if let Err(e) = self.progress.set(&self.files[i], value) {
             self.count
@@ -517,6 +592,11 @@ impl Canvas {
             self.update_location();
             return;
         }
+        self.approved.borrow_mut()[i] = if value {
+            self.patches[i].review_rows().iter().copied().collect()
+        } else {
+            HashSet::new()
+        };
         let next = if value {
             let mut viewed = self.viewed.borrow_mut();
             viewed.insert(i);
@@ -526,7 +606,7 @@ impl Canvas {
             None
         };
         if let Some(graph) = self.behavior() {
-            graph.update_count(self);
+            graph.sync_progress(self);
             graph.inspector.sync_viewed();
             self.update_location();
         } else {

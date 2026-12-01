@@ -169,11 +169,14 @@ def check_behavior_graph(command):
         bundle = subprocess.check_output([*command, "--pi-pr-flows", "42"], env=env)
         flow = json.loads(bundle)["flows"][0]
         graph = flow["graph"]
+        file_count = len({path for step in flow["steps"] for path in step["files"]})
+        destination = RESULTS / "pr_flows"
+        destination.mkdir(exist_ok=True, parents=True)
         assert {e["kind"] for e in graph["edges"]} >= {"handoff", "response", "call", "return"}
         assert len([n for n in graph["nodes"] if n["file"] == PATHS["web"]]) == 2
         assert sum(s["files"].count(PATHS["web"]) for s in flow["steps"]) == 1
 
-        def review(_):
+        def review(reopened):
             Atspi.init()
             window = until("review window", lambda: find(Atspi.get_desktop(0), "frame", MAIN))
             xdo("windowfocus", window_id())
@@ -184,6 +187,15 @@ def check_behavior_graph(command):
             def activate(name):
                 # Native GTK activation also works for a node several screens away.
                 assert control("push button", name).do_action(0), name
+
+            def checkbox_state(label, checked):
+                check = control("check box", label)
+                until(f"{label} should be {'checked' if checked else 'unchecked'}",
+                      lambda: check.get_state_set().contains(Atspi.StateType.CHECKED) == checked)
+                return check
+
+            def approve(was_checked):
+                assert checkbox_state("Approve snippet", was_checked).do_action(0)
 
             def patch_with(needle):
                 def locate():
@@ -201,6 +213,61 @@ def check_behavior_graph(command):
 
             activate("Pr · " + TITLE)
             activate("Review by flow")
+            activate("Prepare the review model")
+            first = patch_with("return prepareModel(document);")
+            assert "publishRpc(document)" not in first and "confirmationLabel" not in first
+            assert not find(window, "check box", "File viewed")
+            if not reopened:
+                control("label", "0/6 changes approved")
+                approve(False)
+                control("label", "2/6 changes approved")
+                return
+
+            # The same diff lines carry their approval into a new app process,
+            # even when reached through a different node's related source.
+            control("label", "2/6 changes approved")
+            checkbox_state("Approve snippet", True)
+            activate("Format the document name")
+            picker = control("combo box", "Source · model.ts")
+            click(*midpoint(picker))
+            xdo("key", "End", "Return")
+            patch_with("return prepareModel(document);")
+            checkbox_state("Approve snippet", True)
+            control("label", "2/6 changes approved")
+            activate("Request publication")
+            patch_with("return publishRpc(document);")
+            approve(False)
+            control("label", "4/6 changes approved")
+            control("label", f"0 / {file_count} viewed")
+            pixels(MAIN).save(destination / "approved-snippet.png")
+            full = control("toggle button", "Full file diff")
+            assert full.do_action(0)
+            patch_with("confirmationLabel")
+            assert not find(window, "check box", "File viewed")
+            xdo("key", "v")
+            control("label", f"0 / {file_count} viewed")
+            assert full.do_action(0)
+            activate("Next unreviewed")
+            extra = patch_with('confirmationLabel = "Publish"')
+            assert "return prepareModel(document);" not in extra
+            control("label", "4/6 changes approved")
+            approve(False)
+            control("label", "6/6 changes approved · File viewed")
+            control("label", f"1 / {file_count} viewed")
+            activate("Back to folders")
+            control("label", f"✓ 1 / {len(PATHS)} viewed")
+            title = control("label", "M  Review.tsx")
+            header = title.get_parent().get_parent()
+            assert find(header, "check box", "Viewed").get_state_set().contains(Atspi.StateType.CHECKED)
+            activate("Review by flow")
+            activate("Prepare the review model")
+            patch_with("return prepareModel(document);")
+            checkbox_state("Approve snippet", True)
+            xdo("key", "v")
+            control("label", "4/6 changes approved")
+            control("label", f"0 / {file_count} viewed")
+            activate("Close detail")
+
             def check_summaries():
                 for node in graph["nodes"]:
                     summary = control("label", node["summary"])
@@ -222,16 +289,10 @@ def check_behavior_graph(command):
             activate("−")
             check_summaries()
             activate("85%")
-            activate("Prepare the review model")
-            patch_with("return prepareModel(document);")
-            viewed = control("check box", "File viewed")
-            assert viewed.do_action(0)
-            activate("Request publication")
-            patch_with("return publishRpc(document);")
-            assert viewed.get_state_set().contains(Atspi.StateType.CHECKED)
             activate("Send the publish request")
             patch_with('backend.request("publish", document)')
-            assert not viewed.get_state_set().contains(Atspi.StateType.SENSITIVE)
+            approve_context = find(window, "check box", "Approve snippet")
+            assert not approve_context or not approve_context.get_state_set().contains(Atspi.StateType.SENSITIVE)
             activate("Return the published document")
             snippet = patch_with("published: true")
             assert "latestSupportedRevision" not in snippet
@@ -244,12 +305,11 @@ def check_behavior_graph(command):
             patch_with('it("publishes a document")')
             activate("Close detail")
             control("label", "Prepare review")
-            assert not find(window, "check box", "File viewed")
-            destination = RESULTS / "pr_flows"
-            destination.mkdir(exist_ok=True, parents=True)
+            assert not find(window, "check box", "Approve snippet")
             pixels(MAIN).save(destination / "authored-graph.png")
 
-        exercise(command, env, review, None, failure_directory=home)
+        for reopened in (False, True):
+            exercise(command, env, review, reopened, failure_directory=home)
 
 
 def run(command):

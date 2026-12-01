@@ -80,10 +80,17 @@ pub struct PatchText {
     // One entry per displayed row. A zero line number means the row has no
     // source on that side (for example, an addition in the pre-image).
     source_lines: Vec<[u64; 2]>,
-    hunk_starts: Vec<usize>,
+    section_starts: Vec<usize>,
+    review_rows: Vec<usize>,
 }
 
 impl PatchText {
+    /// Sorted displayed row IDs. Each +/- row counts once. A file metadata
+    /// block (rename, permissions, binary, or empty file) is one review item.
+    pub(super) fn review_rows(&self) -> &[usize] {
+        &self.review_rows
+    }
+
     pub(super) fn source_row(&self, line: usize, old: bool) -> Option<(usize, &'static str)> {
         if line == 0 {
             return None;
@@ -104,14 +111,17 @@ impl PatchText {
     /// Keep the context local to this hunk: adjacent rendered rows may be
     /// separated by hundreds of source lines in a unified diff.
     pub(super) fn excerpt_rows(&self, row: usize) -> std::ops::Range<usize> {
-        let next_hunk = self.hunk_starts.partition_point(|&start| start <= row);
-        let first = self.hunk_starts[next_hunk - 1];
+        let next_hunk = self.section_starts.partition_point(|&start| start <= row);
+        let first = self.section_starts[next_hunk - 1];
         let end = self
-            .hunk_starts
+            .section_starts
             .get(next_hunk)
             .copied()
             .unwrap_or(self.source_lines.len());
-        row.saturating_sub(4).max(first)..(row + 6).min(end)
+        if self.source_lines[first] == [0, 0] && self.review_rows.binary_search(&first).is_ok() {
+            return first..end;
+        }
+        row.saturating_sub(4).max(first)..row.saturating_add(6).min(end)
     }
 }
 
@@ -158,12 +168,19 @@ pub fn patch_text(raw: &str) -> PatchText {
     let mut content = String::new();
     let mut ranges = Vec::new();
     let mut source_lines = Vec::new();
-    let mut hunk_starts = Vec::new();
+    let mut section_starts = vec![0];
+    let mut review_rows = Vec::new();
     let mut offset = 0i32;
     let display = crate::widgets::display_text(raw);
+    let has_hunks = display.lines().any(|line| line.starts_with("@@ "));
     for line in display.lines() {
+        if line.starts_with("diff --git ") {
+            numbers = None;
+            section_starts.push(source_lines.len());
+            continue;
+        }
         if let Some(captures) = HUNK.captures(line) {
-            hunk_starts.push(source_lines.len());
+            section_starts.push(source_lines.len());
             numbers = captures[1]
                 .parse::<u64>()
                 .ok()
@@ -202,17 +219,26 @@ pub fn patch_text(raw: &str) -> PatchText {
                 "Binary files",
                 "GIT binary",
                 "rename ",
+                "copy ",
                 "similarity ",
                 "old mode",
                 "new mode",
             ]
             .iter()
-            .any(|s| line.starts_with(s)) =>
+            .any(|s| line.starts_with(s))
+                || ((line.starts_with("new file mode ")
+                    || line.starts_with("deleted file mode "))
+                    && (!has_hunks || !line.ends_with(" 100644"))) =>
             {
                 "context"
             }
             _ => continue,
         };
+        if matches!(kind, "add" | "del")
+            || (numbers.is_none() && section_starts.last() == Some(&source_lines.len()))
+        {
+            review_rows.push(source_lines.len());
+        }
         source_lines.push(source);
         content.push_str(line);
         content.push('\n');
@@ -232,6 +258,10 @@ pub fn patch_text(raw: &str) -> PatchText {
     } else {
         content.push_str("No text hunks (binary, rename, mode change, or empty file).");
         ranges.push(("context", 0, content.len() as i32));
+        source_lines.push([0, 0]);
+    }
+    if review_rows.is_empty() {
+        review_rows.push(0);
     }
     let first_edit = ranges
         .iter()
@@ -243,7 +273,8 @@ pub fn patch_text(raw: &str) -> PatchText {
         ranges,
         preview,
         source_lines,
-        hunk_starts,
+        section_starts,
+        review_rows,
     }
 }
 
@@ -418,6 +449,35 @@ mod tests {
         assert!(patch_text("old mode 100644")
             .content
             .starts_with("old mode"));
+    }
+
+    #[test]
+    fn review_counts_only_changed_rows_and_keeps_metadata_visible_as_one_item() {
+        let p = patch_text("diff --git a/a b/b\nsimilarity index 80%\nrename from a\nrename to b\n--- a/a\n+++ b/b\n@@ -2,2 +2,2 @@\n context\n-old\n+new\n\\ No newline at end of file\n@@ -50 +50 @@\n-tail\n+end\n");
+        assert_eq!(p.review_rows(), &[0, 4, 5, 7, 8]);
+        assert_eq!(p.excerpt_rows(0), 0..3);
+        assert_eq!(p.excerpt_rows(5), 3..7);
+        assert_eq!(p.excerpt_rows(7), 7..9);
+        for raw in [
+            "",
+            "old mode 100644\nnew mode 100755",
+            "Binary files a/f and b/f differ",
+            "new file mode 100644",
+        ] {
+            let p = patch_text(raw);
+            assert_eq!(p.review_rows(), &[0]);
+            assert_eq!(p.excerpt_rows(0), 0..p.content.lines().count());
+        }
+    }
+
+    #[test]
+    fn type_change_compares_both_sections_without_counting_patch_headers() {
+        let p = patch_text("diff --git a/f b/f\ndeleted file mode 100644\n--- a/f\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\ndiff --git a/f b/f\nnew file mode 120000\n--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+target\n");
+        assert_eq!(p.review_rows(), &[0, 1, 2]);
+        assert_eq!(p.excerpt_rows(0), 0..1);
+        assert_eq!(p.excerpt_rows(1), 1..2);
+        assert_eq!(p.excerpt_rows(2), 2..3);
+        assert!(!p.content.contains("/dev/null"));
     }
     fn map(rows: &[(usize, i64, i64)]) -> Vec<Slot> {
         rows.iter()

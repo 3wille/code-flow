@@ -168,7 +168,7 @@ pub fn help(parent: &gtk::Window) -> gtk::Window {
                     "Select the nearest file card in that direction and center it",
                 ),
                 ("Shift + ↑ ↓ ← →", "Scroll the map in that direction"),
-                ("V", "Mark the selected file as viewed"),
+                ("V", "Toggle snippet approval in a flow, or Viewed on a file card"),
                 ("Ctrl + F", "Search inside the diffs"),
             ],
         ),

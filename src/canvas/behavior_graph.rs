@@ -11,6 +11,7 @@ pub(super) struct BehaviorGraph {
     picker: gtk::ComboBoxText,
     legacy_picker: gtk::ComboBoxText,
     files: gtk::MenuButton,
+    file_items: RefCell<Vec<(usize, gtk::MenuItem)>>,
     count: gtk::Label,
     scale: gtk::Button,
     syncing: Cell<bool>,
@@ -22,8 +23,15 @@ pub(super) struct BehaviorGraph {
 
 struct NodeCard {
     widget: gtk::Box,
-    rows: Vec<gtk::Button>,
+    rows: Vec<NodeRow>,
     rect: Rect,
+}
+
+struct NodeRow {
+    button: gtk::Button,
+    coordinate: gtk::Label,
+    line: String,
+    excerpt: Option<(usize, std::ops::Range<usize>)>,
 }
 
 fn label(text: &str, class: &str) -> gtk::Label {
@@ -78,7 +86,7 @@ impl BehaviorGraph {
         files.set_label("Changed files");
         header.pack_start(&files, false, false, 0);
         let count = label("", "behavior-count");
-        count.set_tooltip_text(Some("Unique changed files in this flow, including shared changes. A file's viewed status applies wherever it appears."));
+        count.set_tooltip_text(Some("A file counts as viewed when every change is approved. Shared files count once in this flow."));
         header.pack_start(&count, false, false, 4);
         let folders = gtk::Button::with_label("Back to folders");
         folders.connect_clicked(glib::clone!(@weak back => move |_| back.clicked()));
@@ -144,6 +152,7 @@ impl BehaviorGraph {
             picker,
             legacy_picker: legacy_picker.clone(),
             files,
+            file_items: RefCell::default(),
             count,
             scale,
             syncing: false.into(),
@@ -180,6 +189,45 @@ impl BehaviorGraph {
         let done = ids.iter().filter(|i| seen.contains(i)).count();
         self.count
             .set_text(&format!("{done} / {} viewed", ids.len()));
+    }
+
+    pub(super) fn show_progress_error(&self, message: &str) {
+        self.count
+            .set_text(&format!("Could not save approval: {message}"));
+    }
+
+    pub(super) fn sync_progress(&self, c: &Canvas) {
+        self.update_count(c);
+        for (file, item) in self.file_items.borrow().iter() {
+            let (done, total) = c.file_progress(*file);
+            let path = &c.files[*file].path;
+            let mark = c.file_review_marker(*file);
+            item.set_label(&format!("{mark}  {path}"));
+            item.set_tooltip_text(Some(&format!(
+                "{done} of {total} changes approved in {path}"
+            )));
+            if let Some(accessible) = item.accessible() {
+                accessible.set_name(path);
+            }
+        }
+        for card in self.cards.borrow().iter() {
+            for row in &card.rows {
+                if let Some((file, range)) = &row.excerpt {
+                    let (done, total) = c.snippet_progress(*file, range.clone());
+                    let mark = if done == 0 {
+                        ""
+                    } else if done == total {
+                        "✓ "
+                    } else {
+                        "◐ "
+                    };
+                    row.coordinate.set_text(&format!("{mark}{}", row.line));
+                    row.coordinate.set_tooltip_text(Some(&format!(
+                        "{done} of {total} changes approved in this source snippet"
+                    )));
+                }
+            }
+        }
     }
 
     fn file_indices(&self, c: &Canvas, f: &ReviewFlow) -> Vec<usize> {
@@ -236,8 +284,8 @@ impl BehaviorGraph {
             .map_or_else(|| title.clone(), |credit| format!("{title}\n{credit}"));
         self.picker.set_tooltip_text(Some(&tooltip));
         self.syncing.set(false);
-        self.update_count(c);
         let menu = gtk::Menu::new();
+        let mut items = Vec::new();
         for file in self.file_indices(c, f) {
             let path = &c.files[file].path;
             let item = gtk::MenuItem::with_label(path);
@@ -245,7 +293,9 @@ impl BehaviorGraph {
                 if let Some(g)=c.behavior() {g.jump(&c,file);}
             }));
             menu.append(&item);
+            items.push((file, item));
         }
+        self.file_items.replace(items);
         menu.show_all();
         self.files.set_popup(Some(&menu));
         self.scale
@@ -311,8 +361,9 @@ impl BehaviorGraph {
                 Some("del") => ("−", "bad"),
                 _ => ("", ""),
             };
-            let line = label(&format!("{marker}{}", anchor.line), "behavior-coordinate");
-            line.set_width_chars(4);
+            let coordinate = format!("{marker}{}", anchor.line);
+            let line = label(&coordinate, "behavior-coordinate");
+            line.set_width_chars(6);
             line.set_xalign(1.);
             style(&line, css);
             if !tag.is_empty() {
@@ -356,7 +407,16 @@ impl BehaviorGraph {
                 if let Some(g)=c.behavior() {g.select(&c,index,a,false);}
             }));
             frame.pack_start(&b, false, false, 0);
-            rows.push(b);
+            let excerpt = c.paths.get(&node.file).and_then(|&i| {
+                BehaviorInspector::anchor_rows(&c.patches[i], anchor.line, anchor.side == "base")
+                    .map(|range| (i, range))
+            });
+            rows.push(NodeRow {
+                button: b,
+                coordinate: line,
+                line: coordinate,
+                excerpt,
+            });
         }
         frame.show_all();
         let height = frame.preferred_height_for_width(width).1;
@@ -446,6 +506,7 @@ impl BehaviorGraph {
         board.set_size(scene.width as u32, scene.height as u32);
         board.show_all();
         self.cards.replace(cards);
+        self.sync_progress(c);
         self.apply_selection();
     }
 
@@ -453,7 +514,7 @@ impl BehaviorGraph {
         let target = self.selected.get();
         for (n, card) in self.cards.borrow().iter().enumerate() {
             for (a, row) in card.rows.iter().enumerate() {
-                let ctx = row.style_context();
+                let ctx = row.button.style_context();
                 if target == Some((n, a)) {
                     ctx.add_class("behavior-selected")
                 } else {
@@ -493,7 +554,7 @@ impl BehaviorGraph {
         };
         let cards = self.cards.borrow();
         let Some(card) = cards.get(n) else { return };
-        let row = &card.rows[a];
+        let row = &card.rows[a].button;
         if let Some((_, y)) = row.translate_coordinates(&card.widget, 0, 0) {
             let top = card.rect.y + f64::from(y);
             c.scroll.vadjustment().clamp_page(
