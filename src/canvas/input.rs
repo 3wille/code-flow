@@ -190,15 +190,13 @@ impl Canvas {
     }
 
     pub fn jump_to_file(self: &Rc<Self>, path: &str) {
-        if let Some(branches) = self.branches.borrow().as_ref() {
-            if let Some(&file) = self.paths.get(path) {
-                branches.open(file);
-            }
-            return;
-        }
         let Some(&i) = self.paths.get(path) else {
             return;
         };
+        if let Some(inbox) = self.inbox.get() {
+            inbox.jump(i);
+            return;
+        }
         if self.zoom_in_flight() {
             self.after_zoom(move |c| c.jump_to_file(&c.files[i].path));
             return;
@@ -272,6 +270,10 @@ impl Canvas {
         }
     }
     pub fn navigate(self: &Rc<Self>, direction: &str) {
+        if let Some(inbox) = self.inbox.get() {
+            inbox.navigate(direction);
+            return;
+        }
         if self.zoom_in_flight() {
             let direction = direction.to_owned();
             self.after_zoom(move |c| c.navigate(&direction));

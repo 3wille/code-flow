@@ -477,8 +477,7 @@ impl Canvas {
         Layout::new(self, board.clone(), self.zoom.get())
     }
     pub fn render(self: &Rc<Self>) {
-        if let Some(branches) = self.branches.borrow().as_ref() {
-            branches.draw();
+        if self.inbox.get().is_some() {
             return;
         }
         let mut layout = self.start_render();
@@ -491,8 +490,8 @@ impl Canvas {
         progress: impl Fn(usize, usize, &str) + 'static,
         done: impl FnOnce() + 'static,
     ) {
-        if self.branches.borrow().is_some() {
-            done();
+        if self.inbox.get().is_some() {
+            glib::idle_add_local_once(done);
             return;
         }
         let mut layout = self.start_render();
