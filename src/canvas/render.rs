@@ -487,6 +487,10 @@ impl Canvas {
         progress: impl Fn(usize, usize, &str) + 'static,
         done: impl FnOnce() + 'static,
     ) {
+        if self.guided.borrow().is_some() {
+            done();
+            return;
+        }
         let mut layout = self.start_render();
         let mut done = Some(done);
         let weak = Rc::downgrade(self);
@@ -522,7 +526,7 @@ impl Canvas {
         Some((natural.width as f64, natural.height as f64))
     }
 
-    fn style_patch_tags(text: &gtk::TextView) {
+    pub(super) fn style_patch_tags(text: &gtk::TextView) {
         let table = text.buffer().unwrap().tag_table().unwrap();
         // GTK text tags store concrete RGBA values rather than symbolic CSS colors.
         if table

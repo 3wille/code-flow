@@ -67,3 +67,10 @@ label.stat-files { color: @cf_text_dim; }
 .diff-card { border-color: @cf_line; }
 .diff-card.focused-card { border-color: @cf_accent; }
 .diff-card.dependency-selected { border-color: @cf_purple; }
+
+.guide-title { font-size: 13pt; font-weight: bold; color: @cf_text; }
+.guide-intro { background-color: @cf_panel; border: 1px solid @cf_line; border-radius: 10px; padding: 12px 18px; }
+.guide-method { color: @cf_text; font-size: 19pt; font-weight: bold; }
+.guide-summary { color: @cf_text_dim; font-size: 11pt; }
+.guide-intro progressbar trough { background-color: @cf_line; min-height: 3px; }
+.guide-intro progressbar progress { background-color: @cf_accent; min-height: 3px; }
