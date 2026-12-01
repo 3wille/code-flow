@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 
@@ -21,7 +22,9 @@ for raw in sys.stdin:
             if marker.exists():
                 send("response", command="prompt", success=False, error="Repeated authoring")
                 continue
-            marker.touch()
+            marker.write_text(sys.argv[sys.argv.index("--session") + 1])
+            while (Path.home() / "hold-authoring").exists():
+                time.sleep(.05)
             snapshot = json.loads(request["message"].split("\n", 1)[1].split("\n\nQuestion:", 1)[0])
             files = {Path(f["path"]).name: f["id"] for f in snapshot["files"]}
             draft = {"flows": [{"title": "Publish a document", "steps": [
@@ -79,11 +82,15 @@ for raw in sys.stdin:
             send("message_end", message=dict(role="assistant", model="fixture-author", provider="fixture"))
             send("agent_settled")
             continue
-        if "libs/dbtypes/src/document.ts" not in request["message"] or "What changed?" not in request["message"]:
+        if request["message"].endswith("What changed in this PR?"):
+            answer = "This PR adds document publishing."
+            (Path.home() / "chat-session").write_text(sys.argv[sys.argv.index("--session") + 1])
+        elif "libs/dbtypes/src/document.ts" in request["message"] and "What changed?" in request["message"]:
+            answer = 'The document can now be published.\n\n```ts\nstatus: "draft" | "published";\n```'
+        else:
             send("response", command="prompt", success=False, error="Missing selected file or question in review snapshot")
             continue
         send("response", command="prompt", success=True)
-        send("message_update", assistantMessageEvent=dict(type="text_delta",
-             delta="The document can now be published.\n\n```ts\nstatus: \"draft\" | \"published\";\n```"))
+        send("message_update", assistantMessageEvent=dict(type="text_delta", delta=answer))
         send("message_end", message=dict(role="assistant", model="review", provider="fixture"))
         send("agent_settled")

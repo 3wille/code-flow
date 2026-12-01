@@ -111,7 +111,7 @@ Flowgen also reads committed `*.flow.json` under `flows/`, `.flowgen/`, and `.cu
 
 ## Ask Pi and local state
 
-Each PR has a separate chat. Open its map before asking a question. Each message records the reviewed commit, file, patch and selected rows. The panel displays the configured model and effort, then the model that answered. Read-only tool access includes `read`, `grep`, `find` and `ls`. Pi reads the local checkout under your account’s filesystem permissions.
+Each PR has a separate chat. Once Code Flow has checked out the reviewed commit, you can ask about the PR while Flowgen builds its diagram. After the map opens, selecting a file or diff rows attaches that context to your next question. Each message records the reviewed commit. The panel displays the configured model and effort, then the model that answered. Read-only tool access includes `read`, `grep`, `find` and `ls`. Pi reads the local checkout under your account’s filesystem permissions.
 
 Code Flow reuses the existing notes, viewed markers, hidden discussions, recent selections and chat history under `$XDG_STATE_HOME/code-flow`, defaulting to `~/.local/state/code-flow`. A conversation lock protects each Pi session, and the checkout HEAD is checked before and after a response. Stop cancels a request. The deadline is 110 seconds. A per-session log under the system temporary directory’s `code-flow-logs` folder captures errors from desktop launches.
 

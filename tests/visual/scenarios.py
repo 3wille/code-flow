@@ -258,6 +258,27 @@ def flow_scenario(s):
     s.capture("19-flow-file-patch", "Diff · libs/dbtypes/src/document.ts")
 
 
+def check_chat_retry(chats):
+    import fcntl
+    from navigation import Atspi, children, find, until
+
+    Atspi.init()
+    window = until("review window", lambda: find(Atspi.get_desktop(0), "frame", MAIN))
+    send = find(window, "push button", "Send")
+    entry = next(widget for widget in children(send.get_parent().get_parent())
+                 if widget.get_role_name() == "text")
+    (conversation,) = chats.iterdir()
+    with (conversation / "session.lock").open("a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert send.do_action(0)
+        until("busy chat did not explain why the question was declined", lambda: find(
+            window, "label", "This PR chat is already answering in another window."))
+        assert entry.get_text(0, -1) == "What changed?"
+        assert find(window, "label", "Model / effort: checked when sending")
+        assert not (conversation / "conversation.jsonl").exists()
+    assert send.do_action(0), "Could not retry the same question"
+
+
 def reopened_review(s, checkout):
     xdo("windowfocus", window_id())
     s.capture("20-restarted-dashboard")
@@ -268,8 +289,11 @@ def reopened_review(s, checkout):
     open_map()
     click(1110, 780)
     xdo("type", "What changed?")
-    xdo("key", "Return")
     chats = checkout.parent / "state" / "code-flow" / "chats"
+    if MODE == "compare":
+        check_chat_retry(chats)
+    else:
+        xdo("key", "Return")
     wait("the offline Pi exchange to settle",
          lambda: any('"assistant"' in path.read_text() for path in chats.glob("*/conversation.jsonl")))
     s.capture("21-pi-chat")

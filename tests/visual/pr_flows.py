@@ -160,11 +160,75 @@ def check_drag_highlight(window, title):
     raise AssertionError("No visible diff text to drag across")
 
 
+def check_chat_during_authoring(command, env, home):
+    gate = home / "hold-authoring"
+    author_started = home / "flowgen-called"
+    metadata = home / "pr.json"
+    question = "What changed in this PR?"
+    answer = "This PR adds document publishing."
+
+    def review(_):
+        Atspi.init()
+        window = until("review window", lambda: find(Atspi.get_desktop(0), "frame", MAIN))
+        xdo("windowfocus", window_id())
+
+        def control(role, name):
+            return until(name, lambda: find(window, role, name), timeout=15)
+
+        click(*midpoint(control("push button", "Pr · " + TITLE)))
+        pr = json.loads(metadata.read_text())
+        for turn, trigger in enumerate(("Review by flow", "Refresh"), start=1):
+            if trigger == "Refresh":
+                # Leave an old file selected as a new head arrives.
+                assert control("push button", "Prepare the review model").do_action(0)
+                control("label", f"PR #42 · {pr['headRefOid'][:10]} · {PATHS['web']}")
+                def git(*args):
+                    return subprocess.check_output(["git", *args], cwd=home / "source", env=env, text=True).strip()
+                git("switch", pr["headRefName"])
+                git("commit", "--allow-empty", "-m", "Advance the PR head")
+                git("update-ref", "refs/pull/42/head", "HEAD")
+                pr["headRefOid"] = git("rev-parse", "HEAD")
+                metadata.write_text(json.dumps(pr))
+                author_started.unlink()
+            gate.touch()
+            click(*midpoint(control("push button", trigger)))
+            until("Flowgen never started", author_started.exists, timeout=15)
+            send = control("push button", "Send")
+            panel = send.get_parent().get_parent()
+            entry = next(child for child in children(panel) if child.get_role_name() == "text")
+            until("Chat input disabled while Flowgen is reading the PR",
+                  lambda: entry.get_state_set().contains(Atspi.StateType.SENSITIVE))
+            click(*midpoint(entry))
+            xdo("type", question)
+            xdo("key", "Return")
+            control("label", f"You · {pr['headRefOid'][:10]} · overview")
+            control("label", "Ready")
+            control("label", answer)
+            transcript, = (home / "state/code-flow/chats").glob("*/conversation.jsonl")
+            history = [json.loads(row) for row in transcript.read_text().splitlines()]
+            assert [(row["role"], row["text"]) for row in history] == [("user", question), ("assistant", answer)] * turn
+            context = history[-2]["context"]
+            assert context["pr"] == 42 and context["head"] == pr["headRefOid"]
+            assert context["file"] is None and context["diff"] is None and not context["selection"]
+            chat_session = Path((home / "chat-session").read_text())
+            assert chat_session.parent == transcript.parent
+            assert Path(author_started.read_text()).parent != chat_session.parent
+            gate.unlink()
+            control("label", f"{len(PATHS)} files · {pr['baseRefOid'][:10]} → {pr['headRefOid'][:10]} · Diff map")
+            control("push button", "Select box: Prepare review")
+
+    try:
+        exercise(command, env, review, None, failure_directory=home)
+    finally:
+        gate.unlink(missing_ok=True)
+
+
 def check_behavior_graph(command):
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
         env = prepare(home, trace=True)
         (home / "state/code-flow/help-seen").touch()
+        check_chat_during_authoring(command, env, home)
         (home / "state/code-flow/sidebar-hidden").touch()
         bundle = subprocess.check_output([*command, "--pi-pr-flows", "42"], env=env)
         flow = json.loads(bundle)["flows"][0]

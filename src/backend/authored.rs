@@ -169,14 +169,21 @@ catch (e) { console.error('Invalid Flowgen trace: ' + e.message); process.exitCo
 
 pub fn generate(root: &Path, review: &Review, cancel: &AtomicBool) -> Result<Vec<u8>> {
     let repo = Clone::open(root, Some(cancel))?;
-    let _guard = repo.review_lock(true)?;
+    let _guard = repo.review_lock(false)?;
     let dir = state_dir().join(CACHE_FOLDER);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let cache = dir.join(format!("{}-{}.json", review.merge, review.head));
-    match fs::read(&cache) {
-        Ok(bytes) => return Ok(bytes),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Err(e) => return Err(e.to_string()),
+    if let Some(bytes) = cached_bundle(&cache)? {
+        return Ok(bytes);
+    }
+    // Only one author may publish this comparison. Chat can read the same checkout.
+    let _author = super::try_file_lock(
+        &cache.with_extension("lock"),
+        true,
+        "Flowgen is already generating flows for this comparison.",
+    )?;
+    if let Some(bytes) = cached_bundle(&cache)? {
+        return Ok(bytes);
     }
     if repo.resolve("HEAD")? != review.head {
         return Err("Checkout changed. Reopen the review.".into());
@@ -218,6 +225,14 @@ pub fn generate(root: &Path, review: &Review, cancel: &AtomicBool) -> Result<Vec
     tmp.write_all(&bytes).map_err(|e| e.to_string())?;
     tmp.persist(cache).map_err(|e| e.to_string())?;
     Ok(bytes)
+}
+
+fn cached_bundle(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 #[cfg(test)]
