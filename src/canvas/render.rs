@@ -477,6 +477,10 @@ impl Canvas {
         Layout::new(self, board.clone(), self.zoom.get())
     }
     pub fn render(self: &Rc<Self>) {
+        if let Some(branches) = self.branches.borrow().as_ref() {
+            branches.draw();
+            return;
+        }
         let mut layout = self.start_render();
         while layout.draw_next(self).is_some() {}
         layout.finish(self);
@@ -487,7 +491,7 @@ impl Canvas {
         progress: impl Fn(usize, usize, &str) + 'static,
         done: impl FnOnce() + 'static,
     ) {
-        if self.guided.borrow().is_some() {
+        if self.branches.borrow().is_some() {
             done();
             return;
         }

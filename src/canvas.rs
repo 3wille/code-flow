@@ -1,6 +1,6 @@
 //! A native GTK layout keeps text selectable and lets the scrolled window
 //! handle accelerated, two-axis touchpad movement without rebuilding cards.
-mod guided;
+mod decision_review;
 mod input;
 mod model;
 mod pan;
@@ -67,7 +67,7 @@ pub struct Canvas {
     search_count: gtk::Label,
 
     flow: RefCell<Option<review_flow::ReviewFlow>>,
-    guided: RefCell<Option<gtk::Box>>,
+    branches: RefCell<Option<Rc<decision_review::BranchReview>>>,
     files: Vec<FilePatch>,
     patches: Vec<PatchText>,
     expanded_diffs: RefCell<HashSet<usize>>,
@@ -300,7 +300,7 @@ impl Canvas {
             search_entry,
             search_count,
             flow: RefCell::new(flow),
-            guided: RefCell::default(),
+            branches: RefCell::default(),
             files,
             patches,
             natural_sizes,
@@ -442,7 +442,8 @@ impl Canvas {
         canvas.bind_key_pan();
         canvas.pinch.replace(Some(input::pinch(&canvas)));
         if canvas.shows_flow() {
-            canvas.install_guide();
+            let branches = decision_review::BranchReview::attach(&canvas);
+            canvas.branches.replace(Some(branches));
         }
         Ok(canvas)
     }
@@ -478,7 +479,6 @@ impl Canvas {
         self.after_zoom(move |c| c.apply_viewed(i, value));
     }
     fn apply_viewed(self: &Rc<Self>, i: usize, value: bool) {
-        let guided = self.guided.borrow().is_some();
         if let Err(e) = self.progress.set(&self.files[i], value) {
             self.count
                 .set_text(&format!("Could not save viewed marker: {e}"));
@@ -494,14 +494,6 @@ impl Canvas {
             self.viewed.borrow_mut().remove(&i);
             None
         };
-        if guided {
-            let (group, step, order) = self.flow.borrow().as_ref().unwrap().positions[i];
-            self.show_guide(group, step, order);
-            if let Some(callback) = &*self.changed.borrow() {
-                callback();
-            }
-            return;
-        }
         self.render();
         if let Some(next) = next {
             // Select synchronously so a repeated V acts on the next file even

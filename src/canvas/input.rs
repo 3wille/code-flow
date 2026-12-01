@@ -190,14 +190,15 @@ impl Canvas {
     }
 
     pub fn jump_to_file(self: &Rc<Self>, path: &str) {
+        if let Some(branches) = self.branches.borrow().as_ref() {
+            if let Some(&file) = self.paths.get(path) {
+                branches.open(file);
+            }
+            return;
+        }
         let Some(&i) = self.paths.get(path) else {
             return;
         };
-        if self.guided.borrow().is_some() {
-            let (group, step, order) = self.flow.borrow().as_ref().unwrap().positions[i];
-            self.show_guide(group, step, order);
-            return;
-        }
         if self.zoom_in_flight() {
             self.after_zoom(move |c| c.jump_to_file(&c.files[i].path));
             return;
