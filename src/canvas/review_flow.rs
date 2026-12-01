@@ -305,6 +305,7 @@ fn flow_grid(steps: &[Step]) -> Result<Vec<(usize, usize)>, String> {
 }
 
 pub(super) struct ReviewFlow {
+    pub changes: super::flow_changes::ChangeIndex,
     pub titles: Vec<String>,
     pub descriptions: Vec<Option<String>>,
     pub file_roles: HashMap<String, String>,
@@ -346,6 +347,9 @@ impl ReviewFlow {
             merge,
             head,
         );
+        // Runtime translation links must not change previously saved box approvals.
+        flow.changes =
+            super::flow_changes::ChangeIndex::load(&mut flow, merge, head, paths, files, patches);
         Ok(flow)
     }
 
@@ -392,7 +396,9 @@ impl ReviewFlow {
             let mut returns = Vec::new();
             let mut related = Vec::new();
             for (row, step) in flow.steps.into_iter().enumerate() {
-                if step.purpose.trim().is_empty() || step.files.is_empty() {
+                if step.purpose.trim().is_empty()
+                    || (step.files.is_empty() && step.references.is_empty())
+                {
                     return Err("Missing step purpose or files".into());
                 }
                 for path in step.references {
@@ -426,6 +432,7 @@ impl ReviewFlow {
             return Err("No flows in export".into());
         }
         Ok(Self {
+            changes: Default::default(),
             file_roles: bundle
                 .file_roles
                 .into_iter()

@@ -501,8 +501,8 @@ impl Packet<'_> {
     ) -> Result<Value> {
         let choice: Choice = serde_json::from_value(choice)
             .map_err(|e| format!("Invalid evidence selection: {e}"))?;
-        if !(1..=5).contains(&choice.boxes.len()) {
-            return Err("Select one to five behavior boxes.".into());
+        if choice.boxes.is_empty() {
+            return Err("Select at least one behavior box.".into());
         }
         let mut nodes = vec![];
         let mut owners = HashMap::new();

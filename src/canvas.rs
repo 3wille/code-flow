@@ -3,6 +3,9 @@
 mod behavior_graph;
 mod behavior_inspector;
 mod box_review;
+mod change_pane;
+mod flow_changes;
+pub(crate) use flow_changes::patch_hunks;
 mod input;
 mod model;
 mod pan;
@@ -71,6 +74,7 @@ pub struct Canvas {
 
     flow: RefCell<Option<review_flow::ReviewFlow>>,
     folder_backup: RefCell<Option<review_flow::ReviewFlow>>,
+    changes: change_pane::ChangePane,
     updating_flows: Cell<bool>,
     graph_group: Cell<usize>,
     graph: std::cell::OnceCell<behavior_graph::BehaviorGraph>,
@@ -240,7 +244,7 @@ impl Canvas {
         picker.set_no_show_all(true);
         if let Some(flow) = &flow {
             for (i, title) in flow.titles.iter().enumerate() {
-                let count = flow.positions.iter().filter(|p| p.0 == i).count();
+                let count = flow.changes.groups[i].files.len();
                 picker.append_text(&format!("{title} ({count})"));
             }
             picker.set_active(Some(0));
@@ -342,7 +346,11 @@ impl Canvas {
         }));
         let split = gtk::Paned::new(V);
         split.pack1(&viewport, true, false);
-        widget.pack_start(&split, true, true, 0);
+        let changes = change_pane::ChangePane::new();
+        let columns = gtk::Paned::new(H);
+        columns.pack1(&split, true, false);
+        columns.pack2(&changes.widget, false, true);
+        widget.pack_start(&columns, true, true, 0);
         let natural_sizes = render::NaturalSizes::new(files.len());
         let canvas = Rc::new(Self {
             merge: merge.to_owned(),
@@ -366,6 +374,7 @@ impl Canvas {
             search_count,
             flow: RefCell::new(flow),
             folder_backup: RefCell::default(),
+            changes,
             updating_flows: Cell::new(false),
             graph_group: Cell::new(0),
             graph: std::cell::OnceCell::new(),
@@ -449,9 +458,11 @@ impl Canvas {
             if let Some(column) = picker.active() {
                 let was_graph = canvas.behavior().is_some();
                 canvas.graph_group.set(column as usize);
-                if was_graph || canvas.behavior().is_some() {
+                canvas.changes.update(&canvas, false);
+                let is_graph = canvas.behavior().is_some();
+                if was_graph || is_graph {
                     canvas.change_graph();
-                    return;
+                    if is_graph { return; }
                 }
                 let target = canvas.flow.borrow().as_ref().and_then(|flow| {
                     flow.positions.iter().enumerate()

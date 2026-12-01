@@ -178,9 +178,23 @@ impl PatchPreview {
     }
 }
 
-pub fn patch_text(raw: &str) -> PatchText {
+pub(super) fn hunk_lines(header: &str) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
     static HUNK: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@").unwrap());
+        LazyLock::new(|| Regex::new(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@").unwrap());
+    let captures = HUNK.captures(header)?;
+    let lines = |index: usize| {
+        let first = captures[index].parse::<usize>().ok()?;
+        let count = captures
+            .get(index + 1)
+            .map_or("1", |m| m.as_str())
+            .parse()
+            .ok()?;
+        Some(first..first.checked_add(count)?)
+    };
+    Some((lines(1)?, lines(3)?))
+}
+
+pub fn patch_text(raw: &str) -> PatchText {
     let mut numbers = None;
     let mut content = String::new();
     let mut ranges = Vec::new();
@@ -196,12 +210,9 @@ pub fn patch_text(raw: &str) -> PatchText {
             section_starts.push(source_lines.len());
             continue;
         }
-        if let Some(captures) = HUNK.captures(line) {
+        if let Some((old, new)) = hunk_lines(line) {
             section_starts.push(source_lines.len());
-            numbers = captures[1]
-                .parse::<u64>()
-                .ok()
-                .zip(captures[2].parse::<u64>().ok());
+            numbers = Some((old.start as u64, new.start as u64));
             continue;
         }
         let mut source = [0, 0];
@@ -489,7 +500,13 @@ mod tests {
 
     #[test]
     fn type_change_compares_both_sections_without_counting_patch_headers() {
-        let p = patch_text("diff --git a/f b/f\ndeleted file mode 100644\n--- a/f\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\ndiff --git a/f b/f\nnew file mode 120000\n--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+target\n");
+        let raw = "diff --git a/f b/f\ndeleted file mode 100644\n--- a/f\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\ndiff --git a/f b/f\nnew file mode 120000\n--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+target\n";
+        let hunks = super::super::patch_hunks(raw);
+        assert_eq!(hunks.len(), 2);
+        assert_eq!((hunks[0].additions, hunks[0].deletions), (0, 1));
+        assert_eq!((hunks[1].additions, hunks[1].deletions), (1, 0));
+        assert_eq!(&raw[hunks[0].bytes.clone()], "@@ -1 +0,0 @@\n-old\n");
+        let p = patch_text(raw);
         assert_eq!(p.review_rows(), &[0, 1, 2]);
         assert_eq!(p.excerpt_rows(0), 0..1);
         assert_eq!(p.excerpt_rows(1), 1..2);

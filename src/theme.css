@@ -120,3 +120,8 @@ button label.branch-accent, button.behavior-edge-label label.branch-accent { col
 button label.branch-purple, button.behavior-edge-label label.branch-purple { color: @cf_purple; }
 button label.branch-active_tab, button.behavior-edge-label label.branch-active_tab { color: @cf_active_tab; }
 button label.branch-good, button.behavior-edge-label label.branch-good { color: @cf_good; }
+
+.flow-changes { background-color: @cf_panel; border-left: 1px solid @cf_line; padding: 8px; }
+.flow-changes-title { font-weight: bold; color: @cf_text; }
+.flow-changes flowboxchild { padding: 1px; }
+button.flow-change-file { padding: 2px 6px; min-height: 18px; font-size: 9pt; }

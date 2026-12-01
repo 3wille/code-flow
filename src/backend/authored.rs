@@ -6,7 +6,9 @@ use std::{collections::HashSet, fs, io::Write, path::Path, sync::atomic::AtomicB
 mod pipeline;
 mod support;
 pub use pipeline::generate;
-pub const CACHE_FOLDER: &str = "authored-flows-v7";
+pub(crate) use support::locale;
+pub const CACHE_FOLDER: &str = "authored-flows-v8";
+const PREVIOUS_CACHE: &str = "authored-flows-v7";
 
 fn resolve_authored(repo: &Clone<'_>, review: &Review, raw: &Value) -> Result<Vec<Value>> {
     let paths: Vec<_> = review.files.iter().map(|f| f.path.as_str()).collect();
@@ -64,8 +66,8 @@ fn draft_json(text: &str) -> Result<Value> {
 fn plan_titles(plan: &Value) -> Result<Vec<String>> {
     let items = plan["titles"]
         .as_array()
-        .filter(|items| (1..=4).contains(&items.len()))
-        .ok_or("Pi’s plan must contain one to four flows.")?;
+        .filter(|items| !items.is_empty())
+        .ok_or("Pi’s plan needs at least one flow.")?;
     let mut titles = Vec::new();
     for (index, item) in items.iter().enumerate() {
         let title = item
@@ -100,7 +102,6 @@ fn validates_plan_before_starting_any_flow() {
         json!({"titles":["A","A "]}),
         json!({"titles":["\n"]}),
         json!({"titles":[42]}),
-        json!({"titles":["A","B","C","D","E"]}),
     ] {
         assert!(plan_titles(&invalid).is_err());
     }
@@ -109,6 +110,19 @@ fn validates_plan_before_starting_any_flow() {
         plan_titles(&json!({"titles":[format!("{long}\n in the editor")]})).unwrap(),
         [format!("{long} in the editor")]
     );
+}
+
+#[cfg(test)]
+#[test]
+fn should_keep_each_distinct_behavior_in_the_flow_picker() {
+    let titles = [
+        "Preview a discounted Italian invoice",
+        "Explain the discount in the editor balance",
+        "Print the discount on the PDF",
+        "Send the discount as SdI invoice lines",
+        "Cancel a discounted invoice",
+    ];
+    assert_eq!(plan_titles(&json!({"titles": titles})).unwrap(), titles);
 }
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
@@ -223,6 +237,8 @@ pub enum Progress<'a> {
     /// A durable, reviewable snapshot; every Git patch has an owner even
     /// while some of the diagrams and supporting-file explanations are pending.
     Ready(&'a [u8], usize, usize),
+    /// Available if generation stops before a verified diagram is published.
+    Fallback(&'a [u8], &'static str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -234,6 +250,7 @@ pub enum Mode {
 fn overview_groups(
     titles: &[String],
     descriptions: &[String],
+    focus: &[Vec<usize>],
     paths: &[&str],
     roles: &[FileRole],
 ) -> Vec<Value> {
@@ -248,6 +265,19 @@ fn overview_groups(
             .as_array_mut()
             .unwrap()
             .push(json!({"purpose":role.why.trim(),"files":[paths[role.id]]}));
+    }
+    for (slot, ids) in focus.iter().enumerate() {
+        let shared: Vec<_> = roles
+            .iter()
+            .filter(|r| r.flow != Some(slot) && ids.contains(&r.id))
+            .map(|r| paths[r.id])
+            .collect();
+        if !shared.is_empty() {
+            groups[slot]["steps"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"purpose":descriptions[slot], "files":[], "references":shared}));
+        }
     }
     groups.retain(|group| !group["steps"].as_array().unwrap().is_empty());
     groups
@@ -267,12 +297,16 @@ fn overview_is_reviewable_without_a_diagram_and_keeps_unassigned_files() {
     )
     .unwrap();
     let groups = overview_groups(
-        &["Open invoice".into(), "Empty".into()],
-        &["Reopen a rejected invoice so it can be corrected.".into()],
+        &["Open invoice".into(), "Cancel invoice".into()],
+        &[
+            "Reopen a rejected invoice so it can be corrected.".into(),
+            "Cancel a rejected invoice.".into(),
+        ],
+        &[vec![0], vec![0]],
         &["a", "b", "c"],
         &roles,
     );
-    assert_eq!(groups.len(), 2);
+    assert_eq!(groups.len(), 3);
     assert_eq!(
         groups[0]["steps"][1]["purpose"],
         "Exercises the entry point"
@@ -281,7 +315,8 @@ fn overview_is_reviewable_without_a_diagram_and_keeps_unassigned_files() {
         groups[0]["description"],
         "Reopen a rejected invoice so it can be corrected."
     );
-    assert_eq!(groups[1]["steps"][0]["files"], json!(["c"]));
+    assert_eq!(groups[1]["steps"][0]["references"], json!(["a"]));
+    assert_eq!(groups[2]["steps"][0]["files"], json!(["c"]));
     assert!(groups.iter().all(|group| group.get("graph").is_none()));
 }
 
@@ -297,7 +332,7 @@ pub fn cached_comparison(merge: &str, head: &str) -> Result<Option<Vec<u8>>> {
     if !super::pinned_sources::valid_oid(merge) || !super::pinned_sources::valid_oid(head) {
         return Err("Invalid saved flow revision.".into());
     }
-    for version in [CACHE_FOLDER, "authored-flows-v6"] {
+    for version in [CACHE_FOLDER, PREVIOUS_CACHE, "authored-flows-v6"] {
         if let Some(bytes) = cached_bundle(
             &state_dir()
                 .join(version)

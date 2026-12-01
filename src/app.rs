@@ -45,6 +45,7 @@ pub struct App {
     status: gtk::Label,
     stop_tracing: gtk::Button,
     pinned: RefCell<Option<Arc<backend::Review>>>,
+    fallback_view: Cell<bool>,
     actions: gtk::Box,
     diff: gtk::Button,
     flows: gtk::Button,
@@ -229,6 +230,7 @@ impl App {
             status,
             stop_tracing,
             pinned: RefCell::default(),
+            fallback_view: Cell::new(false),
             actions,
             diff,
             flows,
@@ -377,9 +379,11 @@ impl App {
         self.diff.connect_clicked(clone!(@weak app => move |_| {
             if app.map_visible() { app.show_overview(); } else { app.build(false, backend::authored::Mode::Overview); }
         }));
-        self.progress.button.connect_clicked(clone!(@weak app => move |_| {
+        self.progress
+            .button
+            .connect_clicked(clone!(@weak app => move |_| {
             if app.cancel.borrow().is_some() { app.cancel_build(); } else { app.show_overview(); }
-        }));
+            }));
         self.stop_tracing
             .connect_clicked(clone!(@weak app => move |_| app.cancel_build()));
         self.progress
@@ -483,6 +487,12 @@ impl App {
         if matches!(keyval, key::f | key::F) && mods.intersects(command) {
             board.open_search();
             return true;
+        }
+        if !typing
+            && matches!(keyval, key::Left | key::Right)
+            && mods & gtk::accelerator_get_default_mod_mask() == ModifierType::CONTROL_MASK
+        {
+            return board.navigate_flow(keyval == key::Right);
         }
         if typing || mods.intersects(command | ModifierType::MOD1_MASK) {
             return false;
@@ -740,6 +750,7 @@ impl App {
     }
 
     fn discard_map(&self) {
+        self.fallback_view.set(false);
         self.window.set_default(None::<&gtk::Widget>);
         self.pinned.take();
         self.status.set_tooltip_text(None);
@@ -1024,6 +1035,7 @@ impl App {
             return;
         };
         let resuming = self.map_visible()
+            && !self.fallback_view.get()
             && prepared.as_ref().is_some_and(|r| {
                 *self.head.borrow() == r.head
                     && self.board.borrow().as_ref().is_some_and(|b| {
@@ -1057,6 +1069,7 @@ impl App {
             Authoring(Value),
             Pinned(Arc<backend::Review>),
             Ready(Vec<u8>, usize, usize),
+            Fallback(Vec<u8>, &'static str),
             Done(backend::Result<(Arc<backend::Review>, Option<Vec<u8>>)>),
         }
         let (tx, rx) = mpsc::channel();
@@ -1102,6 +1115,9 @@ impl App {
                             backend::authored::Progress::Ready(bytes, done, total) => {
                                 Event::Ready(bytes.to_owned(), done, total)
                             }
+                            backend::authored::Progress::Fallback(bytes, label) => {
+                                Event::Fallback(bytes.to_owned(), label)
+                            }
                         });
                     },
                     &pi_selection,
@@ -1111,6 +1127,7 @@ impl App {
             let _ = tx.send(Event::Done(result));
         });
         let app = self;
+        let mut fallback = None;
         glib::timeout_add_local(
             Duration::from_millis(16),
             clone!(@weak app => @default-return ControlFlow::Break, move || {
@@ -1140,6 +1157,7 @@ impl App {
                             app.stop_tracing.show();
                         }
                         Ok(Event::Ready(..)) => (),
+                        Ok(Event::Fallback(bytes, label)) => fallback = Some((bytes, label)),
                         Ok(Event::Authoring(pr)) => {
                             if !app.cancelled() {
                                 app.authoring_pr.replace(Some(pr));
@@ -1161,8 +1179,16 @@ impl App {
                                         Err(e) => app.build_failed(e)
                                     }
                                 }
-                                Ok((review, bundle)) => app.draw_map(&review, bundle.as_deref(), false),
-                                Err(e) => app.build_failed(e)
+                                Ok((review, bundle)) => app.draw_map(&review, bundle.as_deref(), false, None),
+                                Err(e) => {
+                                    let pinned = app.pinned.borrow().clone();
+                                    if let (false, Some(review)) = (app.map_visible(), pinned) {
+                                        let (bundle, label) = fallback.take().map_or((None, "Showing the pinned Git diff"), |(bytes,label)| (Some(bytes), label));
+                                        app.draw_map(&review, bundle.as_deref(), false, Some(format!("{label} · Generation stopped: {e}")));
+                                    } else {
+                                        app.build_failed(e);
+                                    }
+                                }
                             } }
                             return ControlFlow::Break;
                         }
@@ -1236,7 +1262,7 @@ impl App {
         if let Some(board) = existing {
             board.publish_diagrams(bytes, &review.head)
         } else {
-            self.draw_map(review, Some(bytes), generating);
+            self.draw_map(review, Some(bytes), generating, None);
             self.map_visible()
                 .then_some(())
                 .ok_or_else(|| "Could not display the validated diagram.".into())
@@ -1248,6 +1274,7 @@ impl App {
         review: &backend::Review,
         bundle: Option<&[u8]>,
         generating: bool,
+        fallback: Option<String>,
     ) {
         let app = self;
         let open = Rc::new(clone!(@weak app => move |path: &str| {
@@ -1300,6 +1327,13 @@ impl App {
                 let msg = format!("{count} files · {} → {} · {}", short(&merge), short(&head), if diagrams {"Flow diagrams"} else {"Diff map"});
                 eprintln!("{msg}");
                 app.status.set_text(&msg);
+                if let Some(reason) = fallback.as_deref() {
+                    app.fallback_view.set(true);
+                    app.status.set_text(reason);
+                    app.status.set_tooltip_text(Some(reason));
+                    app.diagrams.set_label("Retry flow generation");
+                    app.diagrams.show();
+                }
                 app.progress.finish();
                 if !generating { app.finish_generation(); }
             }),

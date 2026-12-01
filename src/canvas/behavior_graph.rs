@@ -135,7 +135,7 @@ impl BehaviorGraph {
         picker.set_tooltip_text(Some("Choose a flow"));
         for cell in picker.cells() {
             if let Ok(text) = cell.downcast::<gtk::CellRendererText>() {
-                text.set_max_width_chars(38);
+                text.set_max_width_chars(58);
                 text.set_ellipsize(pango::EllipsizeMode::End);
             }
         }
@@ -259,14 +259,7 @@ impl BehaviorGraph {
         picker.connect_changed(glib::clone!(@weak c => move |p| {
             let Some(graph) = c.graph.get() else { return };
             if graph.syncing.get() { return }
-            if let Some(i) = p.active() {
-                if c.graph_group.replace(i as usize) != i as usize {
-                    c.change_graph();
-                    if c.behavior().is_none() {
-                        graph.legacy_picker.set_active(Some(i));
-                    }
-                }
-            }
+            graph.legacy_picker.set_active(p.active());
         }));
         Self {
             header,
@@ -461,6 +454,9 @@ impl BehaviorGraph {
         owned.sort_by_key(|(_, p)| (p.1, p.2));
         for (i, _) in owned {
             add(i)
+        }
+        for entry in &f.changes.groups[group].files {
+            add(entry.file);
         }
         for (_, path) in &f.links[group] {
             if let Some(&i) = c.paths.get(path) {
@@ -967,9 +963,7 @@ impl BehaviorGraph {
     }
 
     fn show_changed_box(&self, c: &Rc<Canvas>, group: usize, node: usize) {
-        if c.graph_group.replace(group) != group {
-            c.change_graph();
-        }
+        self.legacy_picker.set_active(Some(group as u32));
         self.select(c, node, 0, false);
         self.inspector.show_revision();
         self.reveal(c, node);
@@ -1066,13 +1060,12 @@ impl BehaviorGraph {
             })
         };
         if let Some((group, n)) = location {
-            if c.graph_group.replace(group) != group {
-                c.change_graph();
-            }
+            self.legacy_picker.set_active(Some(group as u32));
             self.reveal(c, n);
         }
         self.clear_box_selection(c);
         self.inspector.open_file(file);
+        c.changes.reveal(file);
     }
 
     pub(super) fn clear_box_selection(&self, c: &Canvas) {
@@ -1136,6 +1129,24 @@ impl BehaviorGraph {
 }
 
 impl Canvas {
+    pub fn navigate_flow(&self, forward: bool) -> bool {
+        let Some(count) = self.flow.borrow().as_ref().map(|f| f.titles.len()) else {
+            return false;
+        };
+        let current = self.graph_group.get();
+        let next = if forward {
+            (current + 1).min(count - 1)
+        } else {
+            current.saturating_sub(1)
+        };
+        self.graph
+            .get()
+            .expect("canvas initialized")
+            .legacy_picker
+            .set_active(Some(next as u32));
+        true
+    }
+
     /// Incoming graphs only extend the picker. Don't rebuild the graph under
     /// the reader: that would close the inspector and lose selection and pan.
     pub fn publish_diagrams(self: &Rc<Self>, bundle: &[u8], head: &str) -> Result<(), String> {
@@ -1171,7 +1182,7 @@ impl Canvas {
         self.updating_flows.set(true);
         ui.legacy_picker.remove_all();
         for (i, title) in flow.titles.iter().enumerate() {
-            let count = flow.positions.iter().filter(|p| p.0 == i).count();
+            let count = flow.changes.groups[i].files.len();
             ui.legacy_picker.append_text(&format!("{title} ({count})"));
         }
         if in_folders {
@@ -1182,6 +1193,7 @@ impl Canvas {
         }
         ui.legacy_picker.set_active(Some(selected as u32));
         self.updating_flows.set(false);
+        self.changes.update(self, true);
         if keep_graph {
             ui.refresh_header(self, self.flow.borrow().as_ref().unwrap());
             ui.sync_progress(self);
@@ -1213,6 +1225,7 @@ impl Canvas {
     }
 
     pub(super) fn render_behavior(self: &Rc<Self>) -> bool {
+        self.changes.update(self, false);
         let Some(ui) = self.graph.get() else {
             return false;
         };

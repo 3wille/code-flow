@@ -10,7 +10,7 @@ pub(super) struct Link {
     pub why: String,
 }
 
-fn locale(path: &str) -> Option<(&str, &str)> {
+pub(crate) fn locale(path: &str) -> Option<(&str, &str)> {
     let (root, tail) = path
         .rsplit_once("/locales/")
         .or_else(|| path.strip_prefix("locales/").map(|p| ("", p)))?;

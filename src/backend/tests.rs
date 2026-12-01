@@ -135,13 +135,17 @@ fn a_failed_middle_diagram_preserves_complete_diff_and_resumes_only_missing_work
         };
         let state = PathBuf::from(env::var_os("XDG_STATE_HOME").unwrap());
         let snapshots = std::cell::RefCell::new(Vec::new());
+        let fallback = std::cell::RefCell::new(None);
         let generate = || {
             authored::generate(
                 &root,
                 &review,
                 &AtomicBool::new(false),
                 &|p| {
-                    if let authored::Progress::Ready(bytes, _, _) = p {
+                    if let authored::Progress::Fallback(bytes, _) = p {
+                        crate::canvas::Canvas::validate_review(bytes, &review).unwrap();
+                        fallback.replace(Some(serde_json::from_slice::<Value>(bytes).unwrap()));
+                    } else if let authored::Progress::Ready(bytes, _, _) = p {
                         crate::canvas::Canvas::validate_review(bytes, &review).unwrap(); // every patch, exactly once
                         snapshots
                             .borrow_mut()
@@ -152,6 +156,17 @@ fn a_failed_middle_diagram_preserves_complete_diff_and_resumes_only_missing_work
                 authored::Mode::Diagrams,
             )
         };
+        fs::write(state.join("fail-all"), []).unwrap();
+        assert!(generate().unwrap_err().contains("0/3 diagrams ready"));
+        let overview = fallback.take().unwrap();
+        assert_eq!(overview["flows"].as_array().unwrap().len(), 3);
+        assert!(overview["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f.get("graph").is_none()));
+        assert!(snapshots.borrow().is_empty());
+        fs::remove_file(state.join("fail-all")).unwrap();
         assert!(generate().unwrap_err().contains("2/3 diagrams ready"));
         let saved = snapshots.take();
         assert_eq!(saved.first().unwrap()["flows"][0]["title"], "Accept");

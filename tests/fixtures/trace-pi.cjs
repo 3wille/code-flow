@@ -21,7 +21,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", ra
   } else if (ctx.phase === "file_roles") {
     body = {files:ctx.changed_files.map(f => ({id:f.id,flow:f.id,why:`Implements ${f.path}`}))};
   } else if (ctx.phase === "explain") {
-    if (ctx.flow_index === 1 && !fs.existsSync(path.join(state,"retry"))) {
+    if (fs.existsSync(path.join(state,"fail-all")) || (ctx.flow_index === 1 && !fs.existsSync(path.join(state,"retry")))) {
       send({type:"response", command:"prompt", success:false, error:"Simulated phase timeout"});
       return;
     }
