@@ -193,8 +193,8 @@ impl Canvas {
         let Some(&i) = self.paths.get(path) else {
             return;
         };
-        if let Some(inbox) = self.inbox.get() {
-            inbox.jump(i);
+        if let Some(graph) = self.behavior() {
+            graph.jump(self, i);
             return;
         }
         if self.zoom_in_flight() {
@@ -258,6 +258,10 @@ impl Canvas {
         let Some(&index) = self.paths.get(path) else {
             return;
         };
+        if let Some(graph) = self.behavior() {
+            graph.jump(self, index);
+            return;
+        }
         if self.zoom_in_flight() {
             self.after_zoom(move |c| c.center_on_file(&c.files[index].path, minimum_zoom));
             return;
@@ -270,8 +274,8 @@ impl Canvas {
         }
     }
     pub fn navigate(self: &Rc<Self>, direction: &str) {
-        if let Some(inbox) = self.inbox.get() {
-            inbox.navigate(direction);
+        if let Some(graph) = self.behavior() {
+            graph.navigate(self, direction);
             return;
         }
         if self.zoom_in_flight() {

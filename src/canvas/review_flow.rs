@@ -8,8 +8,14 @@ pub(super) fn legend() -> gtk::Box {
     let key = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     for (label, tip) in [
         ("Call", "The caller invokes the method at the arrowhead."),
-        ("Return", "The called method sends a result or error back to the caller."),
-        ("Selected file", "The outlined file is the current selection."),
+        (
+            "Return",
+            "The called method sends a result or error back to the caller.",
+        ),
+        (
+            "Selected file",
+            "The outlined file is the current selection.",
+        ),
     ] {
         let entry = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let sample = gtk::DrawingArea::new();
@@ -63,11 +69,13 @@ struct Bundle {
 struct Flow {
     title: String,
     steps: Vec<Step>,
+    graph: Option<Graph>,
 }
 
 #[derive(Deserialize)]
 struct Step {
     purpose: String,
+    node: Option<String>,
     sequence: Option<usize>,
     depth: Option<usize>,
     parent: Option<usize>,
@@ -76,6 +84,116 @@ struct Step {
     files: Vec<String>,
     #[serde(default)]
     references: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct Graph {
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct GraphNode {
+    pub id: String,
+    pub title: String,
+    pub layer: String,
+    pub file: String,
+    pub sequence: usize,
+    pub depth: usize,
+    pub anchors: Vec<GraphAnchor>,
+}
+
+fn head_side() -> String {
+    "head".into()
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct GraphAnchor {
+    pub kind: String,
+    pub show: String,
+    pub line: usize,
+    #[serde(default = "head_side")]
+    pub side: String,
+    pub source: Option<String>,
+    #[serde(default)]
+    pub related: Vec<GraphRelated>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct GraphRelated {
+    pub file: String,
+    pub label: String,
+    pub line: Option<usize>,
+    pub source: Option<String>,
+    #[serde(default = "head_side")]
+    pub side: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct GraphEdge {
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+    pub label: String,
+}
+
+impl Graph {
+    fn validate(&self, steps: &[Step], paths: &HashMap<String, usize>) -> Result<(), String> {
+        let mut ids = HashSet::new();
+        let mut cells = HashSet::new();
+        if self.nodes.is_empty() {
+            return Err("Flow graph has no behavior nodes".into());
+        }
+        for node in &self.nodes {
+            if node.id.trim().is_empty()
+                || node.title.trim().is_empty()
+                || node.file.trim().is_empty()
+                || !ids.insert(&node.id)
+                || !cells.insert((node.sequence, node.depth))
+                || node.anchors.is_empty()
+            {
+                return Err(format!("Invalid or repeated behavior node: {}", node.id));
+            }
+            for row in &node.anchors {
+                if row.line == 0
+                    || row.show.trim().is_empty()
+                    || row.kind.trim().is_empty()
+                    || !matches!(row.side.as_str(), "head" | "base")
+                {
+                    return Err(format!("Invalid source anchor in {}", node.id));
+                }
+                for link in &row.related {
+                    if !paths.contains_key(&link.file)
+                        || link.label.trim().is_empty()
+                        || link.line == Some(0)
+                        || !matches!(link.side.as_str(), "head" | "base")
+                    {
+                        return Err(format!("Invalid related change: {}", link.file));
+                    }
+                }
+            }
+        }
+        for edge in &self.edges {
+            if !ids.contains(&edge.from)
+                || !ids.contains(&edge.to)
+                || !matches!(
+                    edge.kind.as_str(),
+                    "call" | "return" | "handoff" | "response" | "sequence"
+                )
+            {
+                return Err(format!(
+                    "Invalid flow connection: {} → {}",
+                    edge.from, edge.to
+                ));
+            }
+        }
+        for node in steps.iter().filter_map(|step| step.node.as_ref()) {
+            if !ids.contains(node) {
+                return Err(format!("Unknown behavior node for review files: {node}"));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn flow_grid(steps: &[Step]) -> Result<Vec<(usize, usize)>, String> {
@@ -119,6 +237,8 @@ fn flow_grid(steps: &[Step]) -> Result<Vec<(usize, usize)>, String> {
 
 pub(super) struct ReviewFlow {
     pub titles: Vec<String>,
+    pub graphs: Vec<Option<Graph>>,
+    pub step_nodes: Vec<Vec<Option<String>>>,
     pub grid: Vec<Vec<(usize, usize)>>,
     pub parents: Vec<Vec<Option<usize>>>,
     pub call_labels: Vec<Vec<Option<String>>>,
@@ -146,6 +266,8 @@ impl ReviewFlow {
         }
         let mut positions = vec![None; paths.len()];
         let mut titles = Vec::new();
+        let mut graphs = Vec::new();
+        let mut step_nodes = Vec::new();
         let mut grid = Vec::new();
         let mut parents = Vec::new();
         let mut call_labels = Vec::new();
@@ -153,10 +275,15 @@ impl ReviewFlow {
         let mut links = Vec::new();
         let mut steps = Vec::new();
         for (column, flow) in bundle.flows.into_iter().enumerate() {
-            if flow.title.trim().is_empty() || flow.steps.is_empty() {
+            if flow.title.trim().is_empty() || (flow.steps.is_empty() && flow.graph.is_none()) {
                 return Err("Missing flow title or steps".into());
             }
             titles.push(flow.title);
+            if let Some(graph) = &flow.graph {
+                graph.validate(&flow.steps, paths)?;
+            }
+            graphs.push(flow.graph);
+            step_nodes.push(flow.steps.iter().map(|s| s.node.clone()).collect());
             grid.push(flow_grid(&flow.steps)?);
             parents.push(flow.steps.iter().map(|s| s.parent).collect());
             let mut labels = Vec::new();
@@ -199,6 +326,12 @@ impl ReviewFlow {
         }
         Ok(Self {
             author: bundle.author.map(|r| {
+                if r["source"] == "flowgen" {
+                    return format!(
+                        "Flowgen diagram · {}",
+                        head.chars().take(10).collect::<String>()
+                    );
+                }
                 format!(
                     "Generated by Pi · {} · {} · {}",
                     r["model"].as_str().unwrap_or("unknown model"),
@@ -208,6 +341,8 @@ impl ReviewFlow {
             }),
             links,
             titles,
+            graphs,
+            step_nodes,
             grid,
             parents,
             call_labels,
@@ -307,14 +442,45 @@ mod tests {
     fn import_associates_call_and_return_labels_with_the_child() {
         let paths = HashMap::from([("main".into(), 0), ("helper".into(), 1)]);
         let bundle = json!({"format":"flowgen-pr-review-v1","merge":"base","head":"tip",
-            "flows":[{"title":"Connect","steps":[
-                {"purpose":"main","files":["main"],"sequence":0,"depth":0},
-                {"purpose":"helper","files":["helper"],"sequence":0,"depth":1,"parent":0,
-                 "call_label":"matching VAT","return_label":"account ID"}
-            ]}]});
+        "flows":[{"title":"Connect","steps":[
+            {"purpose":"main","files":["main"],"sequence":0,"depth":0},
+            {"purpose":"helper","files":["helper"],"sequence":0,"depth":1,"parent":0,
+             "call_label":"matching VAT","return_label":"account ID"}
+        ]}]});
         let flow = ReviewFlow::parse(bundle.to_string().as_bytes(), "base", "tip", &paths).unwrap();
         assert_eq!(flow.call_labels[0], [None, Some("matching VAT".into())]);
         assert_eq!(flow.return_labels[0], [None, Some("account ID".into())]);
+    }
+
+    #[test]
+    fn graph_keeps_rpc_round_trip_and_distinct_uses_of_one_file() {
+        let paths = HashMap::from([("client.ts".into(), 0), ("client.spec.ts".into(), 1)]);
+        let node = |id: &str, depth, file: &str, line| {
+            json!({
+                "id":id,"title":id,"layer":"Client","file":file,"sequence":0,"depth":depth,
+                "anchors":[{"kind":"if","show":"Handle duplicate VAT","line":line,
+                    "related":[{"file":"client.spec.ts","label":"Verifies the conflict"}]}]
+            })
+        };
+        let mut bundle = json!({"format":"flowgen-pr-review-v1","merge":"base","head":"tip",
+            "flows":[{"title":"Connect","steps":[{"purpose":"Connect","node":"UI","files":["client.ts","client.spec.ts"]}],
+            "graph":{"nodes":[node("UI",0,"client.ts",36),node("RPC",1,"client.ts",58),node("API",2,"unchanged.ts",99)],
+            "edges":[{"from":"RPC","to":"API","kind":"handoff","label":"connect RPC"},
+                {"from":"API","to":"RPC","kind":"response","label":"connection or error"}]}}]});
+        let parse = |j: &serde_json::Value| {
+            ReviewFlow::parse(&serde_json::to_vec(j).unwrap(), "base", "tip", &paths)
+        };
+        let flow = parse(&bundle).unwrap();
+        let graph = flow.graphs[0].as_ref().unwrap();
+        assert_eq!(graph.nodes[1].anchors[0].line, 58);
+        assert_eq!(graph.edges[1].to, "RPC");
+        assert_eq!(flow.step_nodes[0][0].as_deref(), Some("UI"));
+        bundle["flows"][0]["graph"]["edges"][0]["to"] = json!("missing");
+        assert!(parse(&bundle).is_err());
+        bundle["flows"][0]["graph"]["edges"] = json!([]);
+        bundle["flows"][0]["graph"]["nodes"][0]["anchors"][0]["related"][0]["file"] =
+            json!("missing");
+        assert!(parse(&bundle).is_err());
     }
     #[test]
     fn validates_snapshot_coverage_and_authored_order() {
