@@ -96,6 +96,8 @@ pub(super) struct Graph {
 pub(super) struct GraphNode {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub summary: String,
     pub layer: String,
     pub file: String,
     pub sequence: usize,
@@ -138,6 +140,55 @@ pub(super) struct GraphEdge {
 }
 
 impl Graph {
+    // Before summaries lived on the nodes, a linked review step could carry
+    // the same prose in "method · purpose". Never borrow it from a different
+    // use of the same source file.
+    fn restore_summaries(&mut self, steps: &[Step]) {
+        for node in &mut self.nodes {
+            let distinct = |s: &&str| {
+                !s.is_empty()
+                    && !s.eq_ignore_ascii_case(&node.title)
+                    && !s.eq_ignore_ascii_case(&node.id)
+            };
+            let authored = Some(node.summary.trim()).filter(distinct);
+            let purpose = steps
+                .iter()
+                .filter(|step| step.node.as_ref() == Some(&node.id))
+                .map(|step| step.purpose.trim())
+                .filter(|p| !p.contains(" · ") || p.matches(" · ").count() == 1)
+                .map(|p| {
+                    p.split_once(" · ")
+                        .map_or(p, |(_, explanation)| explanation.trim())
+                })
+                .find(|p| {
+                    distinct(p)
+                        && p.contains(char::is_whitespace)
+                        && !node.anchors.iter().any(|a| a.show.trim() == *p)
+                });
+            // Some earlier diagrams contain only source snippets. Use prose
+            // from an authored anchor when available; raw code stays in its row.
+            let fallback = node
+                .anchors
+                .iter()
+                .filter(|a| {
+                    a.source
+                        .as_deref()
+                        .is_none_or(|source| source.trim() != a.show.trim())
+                })
+                .map(|a| a.show.trim())
+                .find(distinct);
+            if let Some(sentence) = authored.or(purpose).or(fallback) {
+                let mut sentence = sentence.to_owned();
+                if !sentence.ends_with(['.', '!', '?', '…', '。', '！', '？']) {
+                    sentence.push('.');
+                }
+                node.summary = sentence;
+            } else {
+                node.summary.clear();
+            }
+        }
+    }
+
     fn validate(&self, steps: &[Step], paths: &HashMap<String, usize>) -> Result<(), String> {
         let mut ids = HashSet::new();
         let mut cells = HashSet::new();
@@ -274,13 +325,14 @@ impl ReviewFlow {
         let mut return_labels = Vec::new();
         let mut links = Vec::new();
         let mut steps = Vec::new();
-        for (column, flow) in bundle.flows.into_iter().enumerate() {
+        for (column, mut flow) in bundle.flows.into_iter().enumerate() {
             if flow.title.trim().is_empty() || (flow.steps.is_empty() && flow.graph.is_none()) {
                 return Err("Missing flow title or steps".into());
             }
             titles.push(flow.title);
-            if let Some(graph) = &flow.graph {
+            if let Some(graph) = &mut flow.graph {
                 graph.validate(&flow.steps, paths)?;
+                graph.restore_summaries(&flow.steps);
             }
             graphs.push(flow.graph);
             step_nodes.push(flow.steps.iter().map(|s| s.node.clone()).collect());
@@ -481,6 +533,36 @@ mod tests {
         bundle["flows"][0]["graph"]["nodes"][0]["anchors"][0]["related"][0]["file"] =
             json!("missing");
         assert!(parse(&bundle).is_err());
+    }
+
+    #[test]
+    fn shows_authored_and_legacy_purposes_for_their_own_behavior() {
+        let node = |id, summary, show| {
+            json!({"id":id,"title":id,"summary":summary,
+            "file":"shared.ts","layer":"Service","depth":0,"sequence":0,
+            "anchors":[{"kind":"return","line":2,"show":show,"source":"return result"}]})
+        };
+        let mut graph: Graph = serde_json::from_value(json!({"nodes":[
+            node("Connect","Send the request and preserve its typed error.","Send the request"),
+            node("Retry","Retry","Look up an account"),node("Confirm","","Finish the replacement"),
+            node("Source","","return result")
+        ],"edges":[]}))
+        .unwrap();
+        let steps = serde_json::from_value::<Vec<Step>>(json!([
+            {"node":"Connect","purpose":"Earlier description","files":["shared.ts"]},
+            {"node":"Retry","purpose":"retryAccount · Resume work with the existing account","files":["test.ts"]}
+        ])).unwrap();
+        graph.restore_summaries(&steps);
+        let summaries: Vec<_> = graph.nodes.iter().map(|n| n.summary.as_str()).collect();
+        assert_eq!(
+            summaries,
+            [
+                "Send the request and preserve its typed error.",
+                "Resume work with the existing account.",
+                "Finish the replacement.",
+                ""
+            ]
+        );
     }
     #[test]
     fn validates_snapshot_coverage_and_authored_order() {

@@ -120,13 +120,14 @@ test('tracked graph keeps unchanged glue, cross-runtime handoff and statement-sp
     write('ui.ts', 'return await send()\nif (e.conflict) explain()\n')
     write('ui.spec.ts', 'expect(explain).toHaveBeenCalled()\n')
     const definition = { title: 'Submit', steps: [
-        { id: 'Submit', file: 'ui.ts', sequence: 0, depth: 0, anchors: [
+        { id: 'Submit', summary: 'The UI submits the draft and explains conflicts.', file: 'ui.ts', sequence: 0, depth: 0, anchors: [
             { kind: 'call', text: 'await send()', show: 'Send request' },
             { kind: 'if', text: 'if (e.conflict)', show: 'Explain conflict', related: [
                 { file: 'ui.spec.ts', label: 'Checks conflict explanation', text: 'expect(explain)' },
             ] },
         ] },
-        { id: 'RPC', file: 'rpc.ts', depth: 1, sequence: 0, anchors: ['http.post(data)'] },
+        { id: 'RPC', file: 'rpc.ts', depth: 1, sequence: 0, review: {purpose:'Send the draft to the API.'},
+          anchors: ['http.post(data)'] },
         { id: 'API', file: 'api.ts', depth: 0, sequence: 1, anchors: [
             { text: 'throw Conflict()', kind: 'error', show: 'Conflict' },
             { side: 'base', text: 'throw UnknownError()', kind: 'error', show: 'Previously generic' },
@@ -152,6 +153,9 @@ test('tracked graph keeps unchanged glue, cross-runtime handoff and statement-sp
     assert.ok(!bundle.flows.some((f) => f.title === 'Unchanged feature'))
     assert.deepEqual(flow.graph.edges, definition.edges)
     assert.deepEqual(flow.graph.nodes.map((n) => n.id), ['Submit', 'RPC', 'API'])
+    assert.equal(flow.graph.nodes[0].summary, 'The UI submits the draft and explains conflicts.')
+    assert.equal(flow.graph.nodes[1].summary, 'Send the draft to the API.')
+    assert.ok(!Object.hasOwn(flow.graph.nodes[2], 'summary'))
     assert.deepEqual(flow.graph.nodes[0].anchors[1], { kind: 'if', show: 'Explain conflict',
         side: 'head', line: 2, source: 'if (e.conflict) explain()', related: [{
             file: 'ui.spec.ts', label: 'Checks conflict explanation', line: 1, side: 'head',
@@ -167,6 +171,17 @@ test('tracked graph keeps unchanged glue, cross-runtime handoff and statement-sp
     assert.deepEqual(authored[1].steps, [])
     assert.deepEqual(authored.flatMap((f) => f.steps.flatMap((s) => s.files)), files)
     assert.equal(authored[2].title, 'Unassigned changes')
+})
+
+test('node summaries preserve authored wording and recover useful legacy purposes', () => {
+    const node = fields => resolveDiagramGraph({ steps: [{
+        id:'Load', file:'load.ts', depth:0, sequence:0, anchors:['lookup()'], ...fields,
+    }] }, () => 'return lookup()', new Set()).nodes[0]
+    assert.equal(node({ summary:'Read the active account.', review:{purpose:'Earlier purpose.'} }).summary,
+        'Read the active account.')
+    assert.equal(node({ summary:'  load. ', purpose:'readAccount · Return the\n current account.' }).summary,
+        'Return the current account.')
+    assert.ok(!Object.hasOwn(node({ purpose:'Load' }), 'summary'))
 })
 
 test('anchor checks handle repeated text, scoped source, invalid evidence and edges', () => {

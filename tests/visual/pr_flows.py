@@ -201,11 +201,27 @@ def check_behavior_graph(command):
 
             activate("Pr · " + TITLE)
             activate("Review by flow")
-            control("label", "Prepare review")
+            def check_summaries():
+                for node in graph["nodes"]:
+                    summary = control("label", node["summary"])
+                    heading = control("label", node["title"])
+                    frame = summary.get_parent()
+                    assert frame == heading.get_parent().get_parent().get_parent()
+                    left, top, right, bottom = box(summary)
+                    assert top < bottom <= box(heading)[1], node["title"]
+                    # The final glyph of a wrapped sentence stays in its card.
+                    glyph = summary.get_character_extents(summary.get_character_count() - 1,
+                                                          Atspi.CoordType.SCREEN)
+                    assert left <= glyph.x < right and top <= glyph.y < bottom, node["title"]
+
+            check_summaries()
             for payload in ("↓ document", "→ publish RPC", "← published record"):
                 edge = control("push button", payload)
                 until("edge caption ellipsized to a few pixels: " + payload,
                       lambda: box(edge)[2] - box(edge)[0] >= 5 * len(payload))
+            activate("−")
+            check_summaries()
+            activate("85%")
             activate("Prepare the review model")
             patch_with("return prepareModel(document);")
             viewed = control("check box", "File viewed")

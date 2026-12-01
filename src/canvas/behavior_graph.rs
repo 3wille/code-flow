@@ -45,11 +45,12 @@ fn scale_styles(z: f64) -> gtk::CssProvider {
         ".behavior-title {{ font-size: {}px; }}
          .behavior-path, .behavior-layer, .behavior-coordinate, .behavior-kind, .behavior-evidence {{ font-size: {}px; }}
          .behavior-statement {{ font-size: {}px; }}
+         .behavior-summary {{ font-size: {}px; padding: {}px {}px; }}
          .behavior-row {{ padding: {}px {}px; }}
          .behavior-node-head {{ padding: {}px {}px; }}
          .behavior-edge-label label {{ font-size: {}px; }}
          .behavior-depth {{ font-size: {}px; }}",
-        px(17.), px(11.), px(14.), px(4.), px(8.), px(8.), px(10.), px(12.), px(11.)
+        px(17.), px(11.), px(14.), px(14.), px(7.), px(10.), px(4.), px(8.), px(8.), px(10.), px(12.), px(11.)
     ))
 }
 
@@ -264,6 +265,15 @@ impl BehaviorGraph {
         let frame = gtk::Box::new(V, 0);
         theme::style(&frame, "behavior-node");
         frame.set_size_request(width, -1);
+        if !node.summary.is_empty() {
+            let summary = label(&node.summary, "behavior-summary");
+            summary.set_line_wrap(true);
+            summary.set_line_wrap_mode(pango::WrapMode::WordChar);
+            summary.set_max_width_chars(1);
+            style(&summary, css);
+            frame.style_context().add_class("has-summary");
+            frame.pack_start(&summary, false, false, 0);
+        }
         let head = gtk::Box::new(V, px(3.));
         theme::style(&head, "behavior-node-head");
         style(&head, css);

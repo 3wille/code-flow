@@ -74,6 +74,8 @@ label.stat-files { color: @cf_text_dim; }
 .behavior-node { background-color: @cf_panel; border: 1px solid @cf_line_strong; border-radius: 6px; }
 .behavior-node.behavior-destination { border-color: @cf_accent; box-shadow: 0 0 0 2px @cf_accent; }
 .behavior-node-head { background-color: @cf_node; border-top-left-radius: 5px; border-top-right-radius: 5px; }
+.behavior-summary { font-family: sans-serif; color: @cf_text; }
+.behavior-node.has-summary .behavior-node-head { border-radius: 0; }
 .behavior-node-head label { color: @cf_bg; }
 .behavior-title { font-weight: bold; }
 .behavior-path { font-family: monospace; }

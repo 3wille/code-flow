@@ -65,6 +65,19 @@ function textField(value, label) {
     return value.trim()
 }
 
+function nodeSummary(step, title) {
+    const normalize = value => value.replace(/[.!?]+$/, '').toLowerCase()
+    const summaries = [step.summary, step.review?.purpose, step.purpose]
+    for (const [index, value] of summaries.entries()) {
+        if (value == null) continue
+        if (typeof value !== 'string') throw Error('Invalid summary in ' + step.id)
+        let sentence = value.trim().replace(/\s+/g, ' ')
+        // Earlier review exports prefixed a purpose with its method name.
+        if (index > 0) sentence = sentence.replace(/^[\w$.]+(?:\(\))? · /u, '')
+        if (sentence && normalize(sentence) !== normalize(title)) return sentence
+    }
+}
+
 function repoPath(value) {
     const path = value
     if (typeof path !== 'string' || !path || /^[a-z]:\//i.test(path) || /[\\\0]/.test(path)
@@ -162,8 +175,11 @@ export function resolveDiagramGraph(def, readSource, changedPaths) {
             })
             return { kind, show: textField(spec.show ?? location.source, 'statement'), ...location, related }
         })
-        return { id, title: textField(step.title ?? id, 'node title'), layer: step.layer ?? '',
-            file, sequence, depth, anchors }
+        const title = textField(step.title ?? id, 'node title')
+        const node = { id, title, layer: step.layer ?? '', file, sequence, depth, anchors }
+        const summary = nodeSummary(step, title)
+        if (summary) node.summary = summary
+        return node
     })
     const edges = (def.edges ?? []).map(({ from, to, kind = 'sequence', label = '' }) => {
         if (!ids.has(from) || !ids.has(to)) throw Error('Unknown edge endpoint: ' + from + ' → ' + to)
