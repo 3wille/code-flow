@@ -164,11 +164,13 @@ test('tracked graph keeps unchanged glue, cross-runtime handoff and statement-sp
     assert.equal(flow.graph.nodes[2].anchors[1].side, 'base')
     const files = ['ui.ts', 'ui.spec.ts', 'api.ts', 'other.txt']
     const source = pinnedGraphSource(repo, before, head)
-    const shared = { ...definition, title: 'A second trace' }
+    const shared = { ...definition, title: 'A second trace', description: ' The submitter can recover from a conflict without losing the draft. ' }
     const authored = authoredGroups([definition, shared], files, source)
     assert.deepEqual(authored[0].graph, flow.graph)
     assert.deepEqual(authored[1].graph.nodes, flow.graph.nodes)
     assert.deepEqual(authored[1].steps, [])
+    assert.equal(authored[1].description, 'The submitter can recover from a conflict without losing the draft.')
+    assert.ok(!Object.hasOwn(authored[0], 'description'))
     assert.deepEqual(authored.flatMap((f) => f.steps.flatMap((s) => s.files)), files)
     assert.equal(authored[2].title, 'Unassigned changes')
 })

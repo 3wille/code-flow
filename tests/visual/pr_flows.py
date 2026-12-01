@@ -307,7 +307,7 @@ def check_chat_during_authoring(command, env, home):
             assert chat_session.parent == transcript.parent
             assert Path(author_started.read_text()).parent != chat_session.parent
             gate.unlink()
-            control("label", f"{len(PATHS)} files · {pr['baseRefOid'][:10]} → {pr['headRefOid'][:10]} · Diff map")
+            control("label", f"Diagrams ready · {len(PATHS)} changed files · {pr['headRefOid'][:10]}")
             control("push button", "Select box: Prepare review")
 
     try:
@@ -522,18 +522,38 @@ def run(command):
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
         env = prepare(home, trace=True)
-        # Old agent exports and rules-based reviews still use the diff-card map.
-        env["CODE_FLOW_FIXTURE_LEGACY_FLOW"] = "1"
         env["GTK_OVERLAY_SCROLLING"] = "1"
         (home / "state/code-flow/help-seen").touch()
         export = subprocess.check_output([*command, "--pr-flows", "42"], env=env)
         assert export == subprocess.check_output([*command, "--pr-flows", "42"], env=env)
         authored_cmd = [*command, "--pi-pr-flows", "42"]
         authored = subprocess.check_output(authored_cmd, env=env)
-        assert json.loads(authored)["author"]["model"] == "fixture-author"
+        authored_bundle = json.loads(authored)
+        assert authored_bundle["author"]["model"] == "fixture-author"
+        authored_paths = [
+            p for flow in authored_bundle["flows"] for step in flow["steps"] for p in step["files"]
+        ]
+        assert sorted(authored_paths) == sorted(PATHS.values())
         assert authored == subprocess.check_output(authored_cmd, env=env)
         flows = json.loads(export)["flows"]
         assert sorted(p for f in flows for s in f["steps"] for p in s["files"]) == sorted(PATHS.values())
+
+        # Existing file-based exports are still readable, but a fresh author
+        # must return a real diagram. Model a previously saved legacy bundle.
+        def step(purpose, sequence, depth, keys, **fields):
+            return dict(purpose=purpose, sequence=sequence, depth=depth,
+                        files=[PATHS[key] for key in keys], **fields)
+        authored_bundle["flows"] = [
+            dict(title="Publish a document", steps=[
+                step("prepareReview()", 0, 0, ["web"]),
+                step("prepareModel()", 0, 1, ["model"], parent=0, call_label="prepare document", return_label="prepared model"),
+                step("format()", 0, 2, ["shared"], parent=1, call_label="document name", return_label="formatted name"),
+                step("publish()", 1, 0, ["worker", "spec"], references=[PATHS["shared"]]),
+            ]),
+            dict(title="Unassigned changes", steps=[step("Review remaining files", 0, 0, ["types","other"])]),
+        ]
+        cache, = (home / "state/code-flow").glob(f"authored-flows-*/{authored_bundle['merge']}-{authored_bundle['head']}.json")
+        cache.write_text(json.dumps(authored_bundle))
 
         # Hold the actual local fetch open long enough to interact with the toolbar.
         uploader = home / "delayed-upload"

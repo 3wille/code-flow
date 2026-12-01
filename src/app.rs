@@ -1,4 +1,6 @@
 use crate::{backend, canvas::Canvas, chat::Sidebar, widgets::*};
+#[cfg(test)]
+mod live;
 use gdk::{keys::constants as key, ModifierType};
 use glib::{clone, ControlFlow, Propagation};
 use gtk::prelude::*;
@@ -41,10 +43,16 @@ pub struct App {
     choices: gtk::ListBox,
     home: gtk::Button,
     status: gtk::Label,
+    stop_tracing: gtk::Button,
+    pinned: RefCell<Option<Arc<backend::Review>>>,
     actions: gtk::Box,
     diff: gtk::Button,
     flows: gtk::Button,
+    diagrams: gtk::Button,
     use_pi: gtk::CheckButton,
+    pi_options: gtk::Box,
+    pi_model: gtk::ComboBoxText,
+    pi_thinking: gtk::ComboBoxText,
     github: gtk::LinkButton,
     views: gtk::Stack,
     overview: gtk::Box,
@@ -110,23 +118,84 @@ impl App {
         status.set_selectable(true);
         let status_row = hbox(8);
         status_row.pack_start(&status, true, true, 0);
+        let stop_tracing = button("Stop remaining diagrams");
+        stop_tracing.set_no_show_all(true);
+        status_row.pack_start(&stop_tracing, false, false, 0);
         status_row.pack_end(&appearance.toggle(|| {}), false, false, 0);
         status.set_ellipsize(pango::EllipsizeMode::End);
         outer.pack_start(&status_row, false, false, 0);
         let actions = hbox(12);
         let flows = button("Review by flow");
+        let diagrams = button("Generate diagrams");
+        diagrams.set_tooltip_text(Some("Generate source-verified diagrams for all flows"));
         crate::theme::style(&flows, "primary");
         flows.set_can_default(true);
         let diff = button("Open diff map");
         diff.set_can_default(true);
         let use_pi = gtk::CheckButton::with_label("Use Pi");
         use_pi.set_active(true);
-        use_pi.set_tooltip_text(Some("Author flows with your configured Pi model. Clear for deterministic rules."));
+        use_pi.set_tooltip_text(Some(
+            "Author flows with your configured Pi model. Clear for deterministic rules.",
+        ));
         let github =
             gtk::LinkButton::with_label("https://github.com/plancraft/plancraft", "View on GitHub");
         actions.pack_start(&flows, false, false, 0);
+        actions.pack_start(&diagrams, false, false, 0);
         actions.pack_start(&diff, false, false, 0);
         actions.pack_start(&use_pi, false, false, 0);
+        let pi_options = hbox(6);
+        let pi_model = gtk::ComboBoxText::new();
+        let pi_thinking = gtk::ComboBoxText::new();
+        let saved_pi = backend::pi::Selection::load(&state_dir).unwrap_or_else(|error| {
+            eprintln!("Could not read flow Pi defaults: {error}");
+            Default::default()
+        });
+        let settings = backend::pi::settings().unwrap_or_default();
+        let provider = backend::str_field(&settings, "defaultProvider");
+        let model = backend::str_field(&settings, "defaultModel");
+        let default_model = if model.is_empty() {
+            "Pi default model".into()
+        } else if provider.is_empty() {
+            format!("{model} (Pi default)")
+        } else {
+            format!("{provider}/{model} (Pi default)")
+        };
+        pi_model.append(Some(""), &default_model);
+        pi_model.set_active(Some(0));
+        if let Some(model) = &saved_pi.model {
+            pi_model.append(Some(model), model);
+            pi_model.set_active_id(Some(model));
+        }
+        pi_model.set_tooltip_text(Some("Model for flow generation only"));
+        let effort = settings["modelThinkingLevels"][format!("{provider}/{model}")]
+            .as_str()
+            .or(settings["defaultThinkingLevel"].as_str());
+        let default_thinking = effort.map_or_else(
+            || "Pi default thinking".into(),
+            |effort| format!("{effort} (Pi default)"),
+        );
+        pi_thinking.append(Some(""), &default_thinking);
+        for level in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
+            pi_thinking.append(Some(level), level);
+        }
+        pi_thinking.set_active(Some(0));
+        if let Some(thinking) = &saved_pi.thinking {
+            pi_thinking.set_active_id(Some(thinking));
+        }
+        pi_thinking.set_tooltip_text(Some("Thinking level for flow generation only"));
+        pi_options.pack_start(&pi_model, false, false, 0);
+        pi_options.pack_start(&pi_thinking, false, false, 0);
+        let save_pi = button("Set as default");
+        save_pi.set_tooltip_text(Some(
+            "Save these choices for future flow reviews in this repository",
+        ));
+        pi_options.pack_start(&save_pi, false, false, 0);
+        // The action row is shown selectively; GTK does not show its children
+        // when only the containing box is made visible.
+        pi_model.show();
+        pi_thinking.show();
+        save_pi.show();
+        actions.pack_start(&pi_options, false, false, 0);
         actions.pack_start(&github, false, false, 0);
         actions.set_no_show_all(true);
         outer.pack_start(&actions, false, false, 0);
@@ -158,10 +227,16 @@ impl App {
             choices,
             home,
             status,
+            stop_tracing,
+            pinned: RefCell::default(),
             actions,
             diff,
             flows,
+            diagrams,
             use_pi,
+            pi_options,
+            pi_model,
+            pi_thinking,
             github,
             views,
             overview,
@@ -180,6 +255,31 @@ impl App {
             closed: false.into(),
         });
         let weak = Rc::downgrade(&app);
+        save_pi.connect_clicked(clone!(@weak app => move |_| {
+            match app.pi_selection().save(&app.state_dir) {
+                Ok(()) => app.status.set_text("Saved Pi defaults for future flow reviews."),
+                Err(error) => app.error(format!("Could not save Pi defaults: {error}")),
+            }
+        }));
+        app.use_pi
+            .connect_toggled(clone!(@weak app => move |use_pi| {
+                app.pi_options.set_sensitive(use_pi.is_active());
+            }));
+        let model_picker = app.pi_model.clone();
+        glib::MainContext::default().spawn_local(async move {
+            match gio::spawn_blocking(backend::pi::available_models).await {
+                Ok(Ok(models)) => {
+                    for model in models {
+                        if saved_pi.model.as_deref() != Some(model.as_str()) {
+                            model_picker.append(Some(&model), &model);
+                        }
+                    }
+                }
+                _ => model_picker.set_tooltip_text(Some(
+                    "Could not list Pi models. Pi defaults are still available.",
+                )),
+            }
+        });
         let weak_busy = weak.clone();
         let sidebar = Sidebar::new(
             app.root.clone(),
@@ -267,14 +367,24 @@ impl App {
             .connect_activate(clone!(@weak app => move |_| app.load()));
         self.home
             .connect_clicked(clone!(@weak app => move |_| app.reset()));
-        self.flows
-            .connect_clicked(clone!(@weak app => move |_| app.build(true)));
+        self.flows.connect_clicked(
+            clone!(@weak app => move |_| app.build(true, backend::authored::Mode::Diagrams)),
+        );
+        self.diagrams.connect_clicked(clone!(@weak app => move |_| {
+            let pinned = app.pinned.borrow().as_deref().cloned();
+            app.start_build(true,true,backend::authored::Mode::Diagrams,pinned);
+        }));
         self.diff.connect_clicked(clone!(@weak app => move |_| {
-            if app.map_visible() { app.show_overview(); } else { app.build(false); }
+            if app.map_visible() { app.show_overview(); } else { app.build(false, backend::authored::Mode::Overview); }
         }));
         self.progress.button.connect_clicked(clone!(@weak app => move |_| {
             if app.cancel.borrow().is_some() { app.cancel_build(); } else { app.show_overview(); }
         }));
+        self.stop_tracing
+            .connect_clicked(clone!(@weak app => move |_| app.cancel_build()));
+        self.progress
+            .browse
+            .connect_clicked(clone!(@weak app => move |_| app.browse_pinned()));
         self.notebook
             .connect_switch_page(clone!(@weak app => move |_,_,n| {
                 if n == 2 { app.side().load_conversations(); }
@@ -415,6 +525,7 @@ impl App {
         self.diff
             .set_sensitive(!self.refreshing.get() || self.map_visible());
         self.flows.set_sensitive(!self.refreshing.get());
+        self.diagrams.set_sensitive(!self.refreshing.get());
         if let Some(side) = self.sidebar.get() {
             side.chat.set_sensitive(
                 self.chatting.get()
@@ -508,6 +619,11 @@ impl App {
         let base = self.base.text().to_string();
         let by_flow = board.shows_flow();
         let authored = board.is_authored();
+        let mode = if board.has_diagrams() {
+            backend::authored::Mode::Diagrams
+        } else {
+            backend::authored::Mode::Overview
+        };
         let heading = if by_flow { "Flow" } else { "Diff map" };
         self.status.set_text(&format!("Refreshing {heading}…"));
         let weak = Rc::downgrade(self);
@@ -538,26 +654,11 @@ impl App {
             };
             let same_board = || {
                 app.map_visible()
-                    && app.board.borrow().as_ref()
+                    && app
+                        .board
+                        .borrow()
+                        .as_ref()
                         .is_some_and(|current| Rc::ptr_eq(current, &board))
-            };
-            let result = match prepared {
-                Ok((branch, metadata, review)) if same_board() => {
-                    if authored && !review.files.is_empty() {
-                        app.authoring_pr.replace(metadata.clone());
-                        app.sync_busy();
-                    }
-                    gio::spawn_blocking(move || {
-                        let bundle = review_bundle(
-                            &root, &review, by_flow, authored, &AtomicBool::new(false),
-                        )?;
-                        Ok((branch, metadata, review, bundle))
-                    })
-                    .await
-                    .unwrap_or_else(|_| Err("Refresh stopped unexpectedly.".into()))
-                }
-                Ok((branch, metadata, review)) => Ok((branch, metadata, review, None)),
-                Err(e) => Err(e),
             };
             if app.closed.get() {
                 return;
@@ -569,8 +670,8 @@ impl App {
             if !same_board() {
                 return;
             }
-            match result {
-                Ok((branch, metadata, review, bundle)) => {
+            match prepared {
+                Ok((branch, metadata, review)) => {
                     app.selection.replace(Some((branch, metadata)));
                     if *app.head.borrow() == review.head && board.merge == review.merge {
                         app.status.set_text(&format!(
@@ -580,12 +681,7 @@ impl App {
                         ));
                         return;
                     }
-                    app.discard_map();
-                    app.cancel.replace(Some(Arc::new(AtomicBool::new(false))));
-                    app.sync_busy();
-                    app.progress.start();
-                    app.views.set_visible_child_name("loading");
-                    app.draw_map(review, bundle.as_deref());
+                    app.start_build(by_flow, authored, mode, Some(review));
                 }
                 Err(e) => app.error(format!("Could not refresh {heading}: {e}")),
             }
@@ -645,6 +741,8 @@ impl App {
 
     fn discard_map(&self) {
         self.window.set_default(None::<&gtk::Widget>);
+        self.pinned.take();
+        self.status.set_tooltip_text(None);
         self.views.set_visible_child_name("overview");
         self.authoring_pr.take();
         self.head.take();
@@ -851,7 +949,9 @@ impl App {
         self.actions.show();
         self.diff.show();
         self.flows.set_visible(metadata.is_some());
+        self.diagrams.hide();
         self.use_pi.set_visible(metadata.is_some());
+        self.pi_options.set_visible(metadata.is_some());
         self.github.set_visible(metadata.is_some());
         self.overview.show_all();
         let primary = if metadata.is_some() {
@@ -873,10 +973,7 @@ impl App {
             files.sort_by(|(_, a), (_, b)| a.path.cmp(&b.path));
             for (index, file) in files {
                 let path = file.path.clone();
-                let name = label(
-                    &format!("{} {path}", board.file_review_marker(index)),
-                    &[],
-                );
+                let name = label(&format!("{} {path}", board.file_review_marker(index)), &[]);
                 name.set_ellipsize(pango::EllipsizeMode::Middle);
                 let btn = gtk::Button::new();
                 crate::theme::style(&btn, "file-row");
@@ -896,34 +993,87 @@ impl App {
         self.file_list.show_all();
     }
 
-    fn build(self: &Rc<Self>, by_flow: bool) {
+    fn pi_selection(&self) -> backend::pi::Selection {
+        let selected = |picker: &gtk::ComboBoxText| {
+            picker
+                .active_id()
+                .filter(|id| !id.is_empty())
+                .map(|id| id.to_string())
+        };
+        backend::pi::Selection {
+            model: selected(&self.pi_model),
+            thinking: selected(&self.pi_thinking),
+        }
+    }
+
+    fn build(self: &Rc<Self>, by_flow: bool, mode: backend::authored::Mode) {
+        self.start_build(by_flow, by_flow && self.use_pi.is_active(), mode, None);
+    }
+
+    fn start_build(
+        self: &Rc<Self>,
+        by_flow: bool,
+        authored: bool,
+        mode: backend::authored::Mode,
+        prepared: Option<backend::Review>,
+    ) {
         if self.refreshing.get() || self.cancel.borrow().is_some() || self.chatting.get() {
             return;
         }
         let Some((branch, pr)) = self.selection.borrow().clone() else {
             return;
         };
-        self.discard_map();
+        let resuming = self.map_visible()
+            && prepared.as_ref().is_some_and(|r| {
+                *self.head.borrow() == r.head
+                    && self.board.borrow().as_ref().is_some_and(|b| {
+                        b.merge == r.merge && (b.has_diagrams() || b.folder_view_of_diagrams())
+                    })
+            });
+        if !resuming {
+            self.discard_map();
+            self.views.set_visible_child_name("loading");
+        } else {
+            self.diagrams.hide();
+            self.stop_tracing.show();
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel.replace(Some(cancel.clone()));
         self.sync_busy();
         self.progress.start();
-        self.views.set_visible_child_name("loading");
-        self.status.set_text("Building diff map…");
+        self.status.set_tooltip_text(None);
+        self.status.set_text(if resuming {
+            "Resuming remaining diagrams…"
+        } else {
+            "Building diff map…"
+        });
         let root = self.root.clone();
         let base = self.base.text().trim().to_owned();
-        let authored = by_flow && self.use_pi.is_active();
+        let pi_selection = self.pi_selection();
+        let clicked = std::time::Instant::now();
         enum Event {
             Step(usize, String, f64),
+            Plan(Vec<String>, usize),
             Authoring(Value),
-            Done(backend::Result<(backend::Review, Option<Vec<u8>>)>),
+            Pinned(Arc<backend::Review>),
+            Ready(Vec<u8>, usize, usize),
+            Done(backend::Result<(Arc<backend::Review>, Option<Vec<u8>>)>),
         }
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let result = backend::build(&root, &branch, &base, pr.as_ref(), &cancel, |i, s, f| {
-                let _ = tx.send(Event::Step(i, s.to_owned(), f));
-            });
+            let result = prepared.map_or_else(
+                || {
+                    backend::build(&root, &branch, &base, pr.as_ref(), &cancel, |i, s, f| {
+                        let _ = tx.send(Event::Step(i, s.to_owned(), f));
+                    })
+                },
+                Ok,
+            );
             let result = result.and_then(|review| {
+                let review = Arc::new(review);
+                if authored {
+                    let _ = tx.send(Event::Pinned(review.clone()));
+                }
                 if by_flow && !review.files.is_empty() {
                     let message = if authored {
                         if let Some(pr) = pr {
@@ -935,7 +1085,27 @@ impl App {
                     };
                     let _ = tx.send(Event::Step(2, message.into(), 0.));
                 }
-                let bundle = review_bundle(&root, &review, by_flow, authored, &cancel)?;
+                let bundle = review_bundle(
+                    &root,
+                    &review,
+                    by_flow,
+                    authored.then_some(mode),
+                    &cancel,
+                    &|event| {
+                        let _ = tx.send(match event {
+                            backend::authored::Progress::Status(status) => {
+                                Event::Step(2, status.into(), 0.)
+                            }
+                            backend::authored::Progress::Plan(titles, done) => {
+                                Event::Plan(titles.to_vec(), done)
+                            }
+                            backend::authored::Progress::Ready(bytes, done, total) => {
+                                Event::Ready(bytes.to_owned(), done, total)
+                            }
+                        });
+                    },
+                    &pi_selection,
+                )?;
                 Ok((review, bundle))
             });
             let _ = tx.send(Event::Done(result));
@@ -949,6 +1119,27 @@ impl App {
                 loop {
                     match rx.try_recv() {
                         Ok(Event::Step(i,s,f)) => pending = Some((i,s,f)),
+                        Ok(Event::Plan(titles, done)) => {
+                            if !app.cancelled() { app.progress.plan(&titles, done); }
+                        }
+                        Ok(Event::Pinned(review)) => {
+                            app.pinned.replace(Some(review));
+                            app.progress.browse.show();
+                        }
+                        Ok(Event::Ready(bytes, done, total)) if !app.cancelled() => {
+                            let pinned = app.pinned.borrow().as_ref().unwrap().clone();
+                            if let Err(e) = app.present_diagrams(&pinned,&bytes,true) {
+                                app.cancel_build();
+                                app.build_failed(e);
+                                return ControlFlow::Break;
+                            }
+                            backend::pi::flow_log(clicked,format_args!("desktop diagram clickable ready={done} total={total}"));
+                            let msg = if done < total { format!("{done}/{total} diagrams ready · generating remaining diagrams") }
+                                else { format!("{done}/{total} diagrams ready · finishing file explanations") };
+                            app.status.set_text(&msg);
+                            app.stop_tracing.show();
+                        }
+                        Ok(Event::Ready(..)) => (),
                         Ok(Event::Authoring(pr)) => {
                             if !app.cancelled() {
                                 app.authoring_pr.replace(Some(pr));
@@ -957,8 +1148,22 @@ impl App {
                         }
                         Ok(Event::Done(res)) => {
                             if let Some((i,s,f)) = pending { app.progress.update(i,&s,f); }
+                            app.stop_tracing.hide();
                             if app.cancelled() { app.build_failed("Review build cancelled.".into()); }
-                            else { match res { Ok((review, bundle)) => app.draw_map(review, bundle.as_deref()), Err(e) => app.build_failed(e) } }
+                            else { match res {
+                                Ok((review, Some(bundle))) if app.map_visible() => {
+                                    match app.present_diagrams(&review,&bundle,false) {
+                                        Ok(()) => {
+                                            app.status.set_text(&format!("Diagrams ready · {} changed files · {}",review.files.len(),short(&review.head)));
+                                            app.pinned.take();
+                                            app.finish_generation();
+                                        }
+                                        Err(e) => app.build_failed(e)
+                                    }
+                                }
+                                Ok((review, bundle)) => app.draw_map(&review, bundle.as_deref(), false),
+                                Err(e) => app.build_failed(e)
+                            } }
                             return ControlFlow::Break;
                         }
                         Err(mpsc::TryRecvError::Empty) => break,
@@ -982,6 +1187,12 @@ impl App {
             cancel.store(true, Ordering::Release);
         }
         self.progress.cancelling();
+        if self.map_visible() {
+            self.stop_tracing.hide();
+            self.status
+                .set_text("Stopping generation · ready diagrams stay open");
+            return;
+        }
         if let Some(board) = self.board.borrow().clone() {
             board.cancel_render();
         } else {
@@ -990,8 +1201,16 @@ impl App {
         self.build_failed("Build cancelled.".into());
     }
     fn build_failed(&self, message: String) {
-        self.cancel.take();
-        self.authoring_pr.take();
+        self.finish_generation();
+        if self.map_visible() {
+            let status = format!("Generation stopped · {message} · Ready diagrams are saved");
+            eprintln!("{status}");
+            self.status.set_text(&status);
+            self.status.set_tooltip_text(Some(&status));
+            self.diagrams.set_label("Retry remaining diagrams");
+            self.diagrams.show();
+            return;
+        }
         if let Some(board) = self.board.take() {
             board.cancel_render();
             self.views.remove(&board.widget);
@@ -1000,7 +1219,36 @@ impl App {
         self.error(format!("Diff map not built: {message}"));
         self.sync_busy();
     }
-    fn draw_map(self: &Rc<Self>, review: backend::Review, bundle: Option<&[u8]>) {
+    fn finish_generation(&self) {
+        self.stop_tracing.hide();
+        self.cancel.take();
+        self.authoring_pr.take();
+        self.sync_busy();
+    }
+
+    fn present_diagrams(
+        self: &Rc<Self>,
+        review: &backend::Review,
+        bytes: &[u8],
+        generating: bool,
+    ) -> backend::Result<()> {
+        let existing = self.board.borrow().clone();
+        if let Some(board) = existing {
+            board.publish_diagrams(bytes, &review.head)
+        } else {
+            self.draw_map(review, Some(bytes), generating);
+            self.map_visible()
+                .then_some(())
+                .ok_or_else(|| "Could not display the validated diagram.".into())
+        }
+    }
+
+    fn draw_map(
+        self: &Rc<Self>,
+        review: &backend::Review,
+        bundle: Option<&[u8]>,
+        generating: bool,
+    ) {
         let app = self;
         let open = Rc::new(clone!(@weak app => move |path: &str| {
             let root = app.root.clone();
@@ -1009,7 +1257,7 @@ impl App {
         }));
         let count = review.files.len();
         let board = match Canvas::new(
-            review.files,
+            review.files.clone(),
             &review.scope,
             &review.merge,
             &review.head,
@@ -1026,6 +1274,10 @@ impl App {
         board.widget.show_all();
         self.board.replace(Some(board.clone()));
         board.on_viewed_changed(clone!(@weak app => move || app.refresh_files()));
+        let can_generate_diagrams = board.is_authored() && !board.has_diagrams();
+        let head = review.head.clone();
+        let merge = review.merge.clone();
+        let diagrams = board.has_diagrams();
         board.render_incrementally(
             clone!(@weak app => move |count,total,path| {
                 if !app.cancelled() {
@@ -1034,29 +1286,62 @@ impl App {
             }),
             clone!(@weak app => move || {
                 if app.cancelled() || app.closed.get() { return; }
-                app.head.replace(review.head.clone());
-                app.authoring_pr.take();
+                app.head.replace(head.clone());
                 app.views.set_visible_child_name("map");
                 app.refresh_files();
                 app.refresh_button.set_tooltip_text(Some("Reload this comparison from Git"));
                 app.diff.set_label("Back to overview");
                 crate::theme::style(&app.diff, "primary");
                 app.flows.hide();
+                app.diagrams.set_label("Generate diagrams");
+                app.diagrams.set_visible(can_generate_diagrams);
                 app.use_pi.hide();
-                let msg = format!("{count} files · {} → {} · Diff map", short(&review.merge), short(&review.head));
+                app.pi_options.hide();
+                let msg = format!("{count} files · {} → {} · {}", short(&merge), short(&head), if diagrams {"Flow diagrams"} else {"Diff map"});
                 eprintln!("{msg}");
                 app.status.set_text(&msg);
                 app.progress.finish();
-                app.cancel.take();
-                app.sync_busy();
+                if !generating { app.finish_generation(); }
             }),
         );
+    }
+
+    /// Optional read-only browser while the first diagram is in flight. Keep
+    /// its revision pinned if the worker finishes while a diff is being read.
+    fn browse_pinned(&self) {
+        let Some(review) = self.pinned.borrow().clone() else {
+            return;
+        };
+        let window = gtk::Window::new(gtk::WindowType::Toplevel);
+        window.set_transient_for(Some(&self.window));
+        window.set_destroy_with_parent(true);
+        window.set_title(&format!("Pinned diff · {}", short(&review.head)));
+        window.set_default_size(880, 600);
+        let body = vbox(6);
+        let picker = gtk::ComboBoxText::new();
+        for f in &review.files {
+            picker.append_text(&f.path);
+        }
+        let text = gtk::TextView::new();
+        text.set_editable(false);
+        text.set_monospace(true);
+        picker.connect_changed(clone!(@weak text => move |p| {
+            if let Some(f) = p.active().and_then(|i| review.files.get(i as usize)) {
+                text.buffer().unwrap().set_text(&display_text(&f.patch));
+            }
+        }));
+        picker.set_active(Some(0));
+        body.pack_start(&picker, false, false, 0);
+        body.pack_start(&scroll(&text), true, true, 0);
+        window.add(&body);
+        window.show_all();
     }
 
     fn context(&self) -> backend::Result<Value> {
         let selected = self.selection.borrow();
         let authoring = self.authoring_pr.borrow();
-        let pr = authoring.as_ref()
+        let pr = authoring
+            .as_ref()
             .or_else(|| selected.as_ref().and_then(|(_, pr)| pr.as_ref()))
             .ok_or("Select a PR to open its own chat.")?;
         let head = backend::str_field(pr, "headRefOid");
@@ -1090,17 +1375,22 @@ fn review_bundle(
     root: &Path,
     review: &backend::Review,
     by_flow: bool,
-    authored: bool,
+    pi_mode: Option<backend::authored::Mode>,
     cancel: &AtomicBool,
+    progress: &dyn Fn(backend::authored::Progress<'_>),
+    pi_selection: &backend::pi::Selection,
 ) -> backend::Result<Option<Vec<u8>>> {
     if !by_flow || review.files.is_empty() {
         return Ok(None);
     }
-    if authored {
-        let bundle = backend::authored::generate(root, review, cancel)?;
-        if let Err(e) = Canvas::restore_earlier_box_approvals(root, review, cancel) {
-            eprintln!("Could not restore earlier box approvals: {e}");
+    if let Some(mode) = pi_mode {
+        if mode == backend::authored::Mode::Diagrams {
+            if let Err(e) = Canvas::restore_earlier_box_approvals(root, review, cancel) {
+                eprintln!("Could not restore earlier box approvals: {e}");
+            }
         }
+        let bundle =
+            backend::authored::generate(root, review, cancel, progress, pi_selection, mode)?;
         Ok(Some(bundle))
     } else {
         backend::generate_flows(root, &review.merge, &review.head, Some(cancel)).map(Some)

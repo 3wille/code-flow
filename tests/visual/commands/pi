@@ -17,6 +17,26 @@ for raw in sys.stdin:
         send("response", id=request["id"], command="get_state", success=True,
              data=dict(model=dict(provider="fixture", id="review"), thinkingLevel="low"))
     elif request["type"] == "prompt":
+        if request["message"].endswith("Plan the review flows for this comparison."):
+            snapshot = json.loads(request["message"].split("\n", 1)[1].split("\n\nQuestion:", 1)[0])
+            # This suite exercises imported/full-author graphs (including RPC
+            # handoffs) and legacy layouts. Use the non-TS fallback for it.
+            focus = next(f["id"] for f in snapshot["changed_files"] if f["path"] == "README.md")
+            send("response", command="prompt", success=True)
+            send("message_update", assistantMessageEvent=dict(
+                type="text_delta", delta=json.dumps({"titles": ["Publish a document"],
+                    "descriptions": ["Review a prepared document before confirming publication."], "focus": [[focus]]})))
+            send("message_end", message=dict(role="assistant", model="fixture-author", provider="fixture"))
+            send("agent_settled")
+            continue
+        if request["message"].endswith("Explain the changed files for this comparison."):
+            snapshot = json.loads(request["message"].split("\n", 1)[1].split("\n\nQuestion:", 1)[0])
+            roles = [{"id": f["id"], "flow": None, "why": "Review this supporting change"} for f in snapshot["changed_files"]]
+            send("response", command="prompt", success=True)
+            send("message_update", assistantMessageEvent=dict(type="text_delta", delta=json.dumps({"files": roles})))
+            send("message_end", message=dict(role="assistant", model="fixture-author", provider="fixture"))
+            send("agent_settled")
+            continue
         if "Author the review flows" in request["message"]:
             marker = Path.home() / "flowgen-called"
             if marker.exists():

@@ -12,6 +12,7 @@ pub(super) struct BehaviorGraph {
     legacy: [gtk::Box; 3],
     picker: gtk::ComboBoxText,
     legacy_picker: gtk::ComboBoxText,
+    description: gtk::Label,
     files: gtk::MenuButton,
     file_items: RefCell<Vec<(usize, gtk::MenuItem)>>,
     count: gtk::Label,
@@ -175,6 +176,15 @@ impl BehaviorGraph {
             controls.pack_start(&b, false, false, 0);
         }
         let nav = gtk::Box::new(H, 4);
+        let description = label("", "behavior-flow-description");
+        description.set_line_wrap(true);
+        description.set_line_wrap_mode(pango::WrapMode::WordChar);
+        description.set_max_width_chars(100);
+        description.set_selectable(true);
+        description.set_margin_start(6);
+        description.set_margin_top(6);
+        description.set_margin_bottom(6);
+        header.pack_start(&description, false, false, 0);
         header.pack_start(&nav, false, false, 0);
         let changed_boxes = gtk::Button::new();
         changed_boxes.set_no_show_all(true);
@@ -263,6 +273,7 @@ impl BehaviorGraph {
             legacy,
             picker,
             legacy_picker: legacy_picker.clone(),
+            description,
             files,
             file_items: RefCell::default(),
             count,
@@ -319,6 +330,7 @@ impl BehaviorGraph {
         }
         let pending = c
             .box_changes
+            .borrow()
             .reasons
             .keys()
             .filter(|key| !c.approved_boxes.borrow().contains(*key))
@@ -363,11 +375,12 @@ impl BehaviorGraph {
         let boxes = flow
             .as_ref()
             .and_then(|f| f.box_reviews.get(c.graph_group.get()));
+        let changes = c.box_changes.borrow();
         for (i, card) in self.cards.borrow().iter().enumerate() {
             let approved = c.box_approved(i);
             let reason = boxes
                 .and_then(|group| group.get(i))
-                .and_then(|b| c.box_changes.reasons.get(&b.key));
+                .and_then(|b| changes.reasons.get(&b.key));
             card.revision.set_visible(!approved && reason.is_some());
             if let Some(reason) = reason {
                 use progress::BoxChange;
@@ -413,7 +426,7 @@ impl BehaviorGraph {
             approved.contains(&boxes.get(caller)?.key),
             |i| {
                 let key = &boxes[i].key;
-                c.box_changes.reasons.contains_key(key) && !approved.contains(key)
+                c.box_changes.borrow().reasons.contains_key(key) && !approved.contains(key)
             },
         )
     }
@@ -466,6 +479,11 @@ impl BehaviorGraph {
         }
         self.picker.set_active(Some(c.graph_group.get() as u32));
         let title = &f.titles[c.graph_group.get()];
+        self.description.set_text(
+            f.descriptions[c.graph_group.get()]
+                .as_deref()
+                .unwrap_or(title),
+        );
         let tooltip = f
             .author
             .as_ref()
@@ -655,7 +673,9 @@ impl BehaviorGraph {
                 "Inspect {}:{} · {}",
                 node.file, anchor.line, anchor.show
             )));
-            b.accessible().map(|o| o.set_name(&anchor.show));
+            if let Some(o) = b.accessible() {
+                o.set_name(&anchor.show);
+            }
             b.add(&h);
             b.connect_clicked(glib::clone!(@weak c => move |_| {
                 if let Some(g)=c.behavior() {g.select(&c,index,a,false);}
@@ -926,7 +946,9 @@ impl BehaviorGraph {
                     continue;
                 };
                 for (index, b) in boxes.iter().enumerate() {
-                    if c.box_changes.reasons.contains_key(&b.key) && !approved.contains(&b.key) {
+                    if c.box_changes.borrow().reasons.contains_key(&b.key)
+                        && !approved.contains(&b.key)
+                    {
                         let node = &graph.nodes[index];
                         locations.push((group, node.sequence, node.depth, index));
                     }
@@ -1114,6 +1136,62 @@ impl BehaviorGraph {
 }
 
 impl Canvas {
+    /// Incoming graphs only extend the picker. Don't rebuild the graph under
+    /// the reader: that would close the inspector and lose selection and pan.
+    pub fn publish_diagrams(self: &Rc<Self>, bundle: &[u8], head: &str) -> Result<(), String> {
+        let flow = ReviewFlow::load(
+            bundle,
+            &self.merge,
+            head,
+            &self.paths,
+            &self.files,
+            &self.patches,
+        )?;
+        let changes = self
+            .progress
+            .reconcile_boxes(&flow.box_reviews, &self.files)
+            .map_err(|e| e.to_string())?;
+        self.approved_boxes
+            .replace(self.progress.approved_boxes().map_err(|e| e.to_string())?);
+        self.box_changes.replace(changes);
+        let ui = self.graph.get().expect("canvas initialized");
+        let in_folders = !self.shows_flow();
+        let keep_graph = self.behavior().is_some();
+        let was = self.graph_group.get();
+        let selected = if keep_graph {
+            was
+        } else {
+            self.flow
+                .borrow()
+                .as_ref()
+                .and_then(|f| f.titles.get(was))
+                .and_then(|name| flow.titles.iter().position(|s| s == name))
+                .unwrap_or(0)
+        };
+        self.updating_flows.set(true);
+        ui.legacy_picker.remove_all();
+        for (i, title) in flow.titles.iter().enumerate() {
+            let count = flow.positions.iter().filter(|p| p.0 == i).count();
+            ui.legacy_picker.append_text(&format!("{title} ({count})"));
+        }
+        if in_folders {
+            self.folder_backup.replace(Some(flow));
+        } else {
+            self.graph_group.set(selected);
+            self.flow.replace(Some(flow));
+        }
+        ui.legacy_picker.set_active(Some(selected as u32));
+        self.updating_flows.set(false);
+        if keep_graph {
+            ui.refresh_header(self, self.flow.borrow().as_ref().unwrap());
+            ui.sync_progress(self);
+            ui.inspector.update_file_role(self);
+        } else if !in_folders {
+            self.change_graph();
+        }
+        Ok(())
+    }
+
     pub(super) fn behavior(&self) -> Option<&BehaviorGraph> {
         self.flow
             .borrow()

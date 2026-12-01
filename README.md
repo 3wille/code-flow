@@ -70,6 +70,15 @@ Enter the PR number. **Review by flow** is the first, blue action on the PR over
 
 Start at the upper left. Follow the main sequence to the right and calls down into their implementations. Click a statement to open its snippet. The arrows show which data, condition or result crosses between operations. A statement can also show unchanged source for context. Use the detail pane’s picker to inspect an attached test, contract or translation.
 
+**You can review the first diagram while the others generate.** Before that, **Browse pinned diff** opens the full Git comparison without interrupting generation. Every published diagram set accounts for every changed path exactly once. Files awaiting a diagram or explanation stay under **Pending flow assignments**. Files with no supported match stay under **Unassigned changes**. Stopping, closing the app, or a later flow timing out does not discard a validated diagram. **Retry remaining diagrams** (or reopen the same pinned comparison with the same selection) resumes from the saved work.
+
+Code Flow uses the [flow-review ADR](ADR-001-flow-review.md) in two separate jobs:
+
+- **Execution path.** Pi names the changed behaviors. For TypeScript and JavaScript, Code Flow parses bounded Git blobs, starting at changed functions, using the base revision for removed code. It resolves direct calls through lexical bindings, relative modules and explicit workspace exports. Pi selects statement IDs and supplies the labels; code supplies the paths, lines, layout and witnessed call/return arrows. Unresolved dynamic calls stay gaps. No dependencies from the reviewed PR are installed or executed. When there is no supported changed statement, Pi uses the existing read-only source-authoring path and its anchor validator instead.
+- **File explanations.** A separate job accounts for supporting changes in parallel. Tests that import a changed sibling, single-target re-exports, and matching sets of changed locale keys can inherit their representative file’s flow. Pi explains the other files, including why an assignment is unclear. These relationships don’t generate execution arrows.
+
+The five-minute authoring limit applies to an individual phase, including its correction, not to all diagrams combined. Session logs in the system temporary directory under `code-flow-logs` record when each diagram becomes clickable and the per-message token counters Pi supplied (`input`, `output`, `cacheRead`, `cacheWrite`, `totalTokens`). Missing counters are unknown, not zero.
+
 Use **← / →** to move between boxes at the same level or follow a handoff. **↓** enters a called box and **↑** returns to its caller. Within a box, **J / K** inspect the next or previous step. You can also click a box heading or a specific step.
 
 When Flowgen identifies the statement behind a connection, its destination appears on that step with an outgoing arrow. Hover the step to trace all its connections, or hover a destination to trace just that route. Click the destination to jump to its box. A case can lead to several calls. Connections authored for a whole box keep their box-level arrows.

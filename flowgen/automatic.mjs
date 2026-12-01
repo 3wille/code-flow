@@ -383,7 +383,8 @@ export function authoredGroups(definitions, manifest, readSource) {
                 steps.push({ node: step.id, purpose: step.title ?? step.id, files })
         }
         if (!touchesComparison) throw Error('Flow has no changed source or supporting file: ' + title)
-        return { title, steps, graph }
+        const description = typeof def.description === 'string' ? def.description.trim() : ''
+        return { title, ...(description ? { description } : {}), steps, graph }
     })
     const missing = manifest.filter((path) => !owned.has(path))
     if (missing.length) groups.push({ title: 'Unassigned changes',

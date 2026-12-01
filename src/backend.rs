@@ -16,6 +16,7 @@ pub mod authored;
 pub mod discussions;
 pub mod pi;
 pub(crate) mod pinned_sources;
+mod trace;
 pub type Result<T> = std::result::Result<T, String>;
 
 fn nonempty_env(key: &str) -> Option<PathBuf> {
@@ -371,7 +372,7 @@ pub fn overview(root: &Path, branch: &str, number: Option<&str>) -> Result<Optio
     .map(Some)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Review {
     pub merge: String,
     pub head: String,
@@ -595,12 +596,14 @@ pub fn generate_flows(
     .map_err(|e| format!("Flowgen could not generate the review. {e}"))
 }
 
-pub fn export_authored_flows(number: u64) -> Result<Vec<u8>> {
+pub fn export_authored_flows(number: u64, mode: authored::Mode) -> Result<Vec<u8>> {
     let root = review_root();
     let metadata = overview(&root, "", Some(&number.to_string()))?.ok_or("PR not found")?;
     let cancel = AtomicBool::new(false);
-    let review = build(&root, "", "", Some(&metadata), &cancel, |_,_,_| {})?;
-    authored::generate(&root, &review, &cancel)
+    let review = build(&root, "", "", Some(&metadata), &cancel, |_, _, _| {})?;
+    authored::generate(&root, &review, &cancel, &|event| {
+        if let authored::Progress::Status(status) = event { eprintln!("{status}"); }
+    }, &pi::Selection::default(), mode)
 }
 
 /// Headless PR export pins the same GitHub comparison as the desktop review.

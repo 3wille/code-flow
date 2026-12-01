@@ -21,74 +21,6 @@ pub(super) struct BoxReview {
     pub rows: Vec<usize>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::canvas::model::patch_text;
-    use serde_json::json;
-
-    #[test]
-    fn flow_identity_distinguishes_equal_titles_and_changed_call_edges() {
-        let node = json!({
-            "id":"a", "title":"First", "layer":"UI", "file":"a", "sequence":0,
-            "depth":0, "anchors":[{"kind":"call","line":3,"show":"Start"}]
-        });
-        let mut other = node.clone();
-        other["id"] = json!("b");
-        let mut graph: Graph = serde_json::from_value(json!({
-            "nodes":[node,other],
-            "edges":[{"from":"a","to":"b","kind":"call","label":"Invoke"}]
-        }))
-        .unwrap();
-        let first = BoxReview::flow_key("Submit", 0, &graph);
-        assert_ne!(BoxReview::flow_key("Submit", 1, &graph), first);
-        graph.nodes.reverse();
-        assert_eq!(BoxReview::flow_key("Submit", 0, &graph), first);
-        graph.edges[0].label = "Retry".into();
-        assert_ne!(BoxReview::flow_key("Submit", 0, &graph), first);
-    }
-
-    #[test]
-    fn a_box_covers_its_changed_steps_only_once_and_tracks_their_identity() {
-        let file = FilePatch {
-            path: "app".into(),
-            old_path: "app".into(),
-            status: "M".into(),
-            patch: "@@ -1 +1 @@\n-before\n+after\n@@ -40 +40 @@\n-late\n+later\n".into(),
-            file_commit: None,
-        };
-        let related = FilePatch {
-            path: "test".into(),
-            old_path: "test".into(),
-            ..file.clone()
-        };
-        let files = vec![file, related];
-        let patches = files
-            .iter()
-            .map(|f| patch_text(&f.patch))
-            .collect::<Vec<_>>();
-        let paths = HashMap::from([("app".into(), 0), ("test".into(), 1)]);
-        let anchor = json!({"kind":"call", "show":"New operation", "line":1,
-            "related":[{"file":"test", "line":1, "label":"Checks the operation"}]});
-        let mut node: GraphNode = serde_json::from_value(json!({
-            "id":"act", "title":"Act", "layer":"UI", "file":"app", "sequence":1, "depth":0,
-            "anchors":[anchor,anchor,{"kind":"return", "show":"Unchanged context", "line":82}]
-        }))
-        .unwrap();
-        let build =
-            |title: &str, node: &GraphNode| BoxReview::new(title, node, &files, &patches, &paths);
-        let original = build("Connect", &node);
-        assert_eq!(original.file, Some(0));
-        assert_eq!(original.rows, vec![0, 1]);
-        assert_ne!(original.key, build("Reconnect", &node).key);
-        node.anchors[0].show.push('!');
-        assert_ne!(original.key, build("Connect", &node).key);
-        node.file = "unchanged".into();
-        let context = build("Connect", &node);
-        assert!(context.file.is_none() && context.rows.is_empty());
-    }
-}
-
 impl BoxReview {
     pub(super) fn for_flows(
         graphs: &[Option<Graph>],
@@ -211,5 +143,73 @@ impl BoxReview {
             signature: None,
             source: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::model::patch_text;
+    use serde_json::json;
+
+    #[test]
+    fn flow_identity_distinguishes_equal_titles_and_changed_call_edges() {
+        let node = json!({
+            "id":"a", "title":"First", "layer":"UI", "file":"a", "sequence":0,
+            "depth":0, "anchors":[{"kind":"call","line":3,"show":"Start"}]
+        });
+        let mut other = node.clone();
+        other["id"] = json!("b");
+        let mut graph: Graph = serde_json::from_value(json!({
+            "nodes":[node,other],
+            "edges":[{"from":"a","to":"b","kind":"call","label":"Invoke"}]
+        }))
+        .unwrap();
+        let first = BoxReview::flow_key("Submit", 0, &graph);
+        assert_ne!(BoxReview::flow_key("Submit", 1, &graph), first);
+        graph.nodes.reverse();
+        assert_eq!(BoxReview::flow_key("Submit", 0, &graph), first);
+        graph.edges[0].label = "Retry".into();
+        assert_ne!(BoxReview::flow_key("Submit", 0, &graph), first);
+    }
+
+    #[test]
+    fn a_box_covers_its_changed_steps_only_once_and_tracks_their_identity() {
+        let file = FilePatch {
+            path: "app".into(),
+            old_path: "app".into(),
+            status: "M".into(),
+            patch: "@@ -1 +1 @@\n-before\n+after\n@@ -40 +40 @@\n-late\n+later\n".into(),
+            file_commit: None,
+        };
+        let related = FilePatch {
+            path: "test".into(),
+            old_path: "test".into(),
+            ..file.clone()
+        };
+        let files = vec![file, related];
+        let patches = files
+            .iter()
+            .map(|f| patch_text(&f.patch))
+            .collect::<Vec<_>>();
+        let paths = HashMap::from([("app".into(), 0), ("test".into(), 1)]);
+        let anchor = json!({"kind":"call", "show":"New operation", "line":1,
+            "related":[{"file":"test", "line":1,"label":"Checks the operation"}]});
+        let mut node: GraphNode = serde_json::from_value(json!({
+            "id":"act", "title":"Act", "layer":"UI", "file":"app", "sequence":1, "depth":0,
+            "anchors":[anchor,anchor,{"kind":"return", "show":"Unchanged context", "line":82}]
+        }))
+        .unwrap();
+        let build =
+            |title: &str, node: &GraphNode| BoxReview::new(title, node, &files, &patches, &paths);
+        let original = build("Connect", &node);
+        assert_eq!(original.file, Some(0));
+        assert_eq!(original.rows, vec![0, 1]);
+        assert_ne!(original.key, build("Reconnect", &node).key);
+        node.anchors[0].show.push('!');
+        assert_ne!(original.key, build("Connect", &node).key);
+        node.file = "unchanged".into();
+        let context = build("Connect", &node);
+        assert!(context.file.is_none() && context.rows.is_empty());
     }
 }

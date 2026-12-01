@@ -60,7 +60,7 @@ enum Mode {
     Review,
     Flow(Option<PathBuf>),
     Validate(PathBuf),
-    PrFlows(u64, bool),
+    PrFlows(u64, Option<backend::authored::Mode>),
     Help,
 }
 
@@ -75,14 +75,21 @@ fn arguments() -> anyhow::Result<(Mode, PathBuf)> {
     if command == "--help" || command == "-h" {
         return Ok((Mode::Help, root));
     }
-    if command == "--pr-flows" || command == "--pi-pr-flows" {
+    if command == "--pr-flows" || command == "--pi-pr-flows" || command == "--pi-pr-overview" {
         let number = args
             .next()
             .and_then(|v| v.to_str()?.parse::<u64>().ok())
             .filter(|&n| n > 0)
             .ok_or_else(|| anyhow::anyhow!("Expected a positive PR number"))?;
         anyhow::ensure!(args.next().is_none(), "Expected one PR number");
-        return Ok((Mode::PrFlows(number, command == "--pi-pr-flows"), root));
+        let mode = if command == "--pi-pr-flows" {
+            Some(backend::authored::Mode::Diagrams)
+        } else if command == "--pi-pr-overview" {
+            Some(backend::authored::Mode::Overview)
+        } else {
+            None
+        };
+        return Ok((Mode::PrFlows(number, mode), root));
     }
     let validate = command == "--validate-flow";
     anyhow::ensure!(
@@ -139,8 +146,8 @@ fn run() -> anyhow::Result<()> {
         }
         Mode::PrFlows(number, authored) => {
             use std::io::Write;
-            let result = if authored {
-                backend::export_authored_flows(number)
+            let result = if let Some(mode) = authored {
+                backend::export_authored_flows(number, mode)
             } else {
                 backend::export_pr_flows(number)
             };

@@ -296,15 +296,13 @@ impl Progress {
                 Some(BoxChange::Unmatched)
             };
             if inherit {
-                let file = item.file.map(|i| &files[i]);
-                let digest = match item.file {
-                    Some(i) => Some(
-                        digests
-                            .entry(i)
-                            .or_insert_with(|| fingerprint(&files[i]))
-                            .as_str(),
-                    ),
-                    None => None,
+                let (file, digest) = match item.file {
+                    Some(i) => {
+                        let file = &files[i];
+                        let digest = digests.entry(i).or_insert_with(|| fingerprint(file));
+                        (Some(file), Some(digest.as_str()))
+                    }
+                    None => (None, None),
                 };
                 self.record_box(tx, item, file, digest)?;
             }

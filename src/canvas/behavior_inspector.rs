@@ -38,6 +38,7 @@ pub(super) struct BehaviorInspector {
     pub(super) widget: gtk::Box,
     canvas: Weak<Canvas>,
     title: gtk::Label,
+    why: gtk::Label,
     picker: gtk::ComboBoxText,
     location: gtk::Label,
     since: gtk::ToggleButton,
@@ -102,6 +103,12 @@ impl BehaviorInspector {
         review.pack_start(&next, false, false, 0);
         widget.pack_start(&review, false, false, 0);
 
+        let why = label("", &["muted"]);
+        why.set_selectable(true);
+        why.set_line_wrap(true);
+        why.set_max_width_chars(100);
+        why.set_no_show_all(true);
+        widget.pack_start(&why, false, false, 0);
         let text = gtk::TextView::new();
         text.set_editable(false);
         text.set_monospace(true);
@@ -125,6 +132,7 @@ impl BehaviorInspector {
             widget,
             canvas: Rc::downgrade(canvas),
             title,
+            why,
             picker,
             location,
             since,
@@ -541,7 +549,17 @@ impl BehaviorInspector {
         self.finish_render(&c);
     }
 
+    pub(super) fn update_file_role(&self, c: &Canvas) {
+        let flow = c.flow.borrow();
+        let why = c
+            .active_file()
+            .and_then(|file| flow.as_ref()?.file_roles.get(&file.path));
+        self.why.set_text(why.map_or("", String::as_str));
+        self.why.set_visible(why.is_some() && self.in_file_review());
+    }
+
     fn finish_render(&self, c: &Canvas) {
+        self.update_file_role(c);
         self.sync_viewed();
         self.updating.set(false);
         if let Some(g) = c.behavior() {
@@ -552,10 +570,11 @@ impl BehaviorInspector {
     fn render_revision(&self, c: &Canvas) -> bool {
         let flow = c.flow.borrow();
         let group = c.graph_group.get();
+        let changes = c.box_changes.borrow();
         let box_revision = self.box_index.get().and_then(|index| {
             let flow = flow.as_ref()?;
             let b = flow.box_reviews.get(group)?.get(index)?;
-            let reason = c.box_changes.reasons.get(&b.key)?;
+            let reason = changes.reasons.get(&b.key)?;
             let node = flow.graphs.get(group)?.as_ref()?.nodes.get(index)?;
             Some((node, b, reason))
         });
@@ -564,10 +583,10 @@ impl BehaviorInspector {
             return false;
         };
         use super::progress::BoxChange;
-        let previous = c.box_changes.previous.get(&b.key);
+        let previous = changes.previous.get(&b.key);
         let baseline = previous
             .map(|p| p.head.as_str())
-            .or(c.box_changes.since_head.as_deref());
+            .or(changes.since_head.as_deref());
         let info = match reason {
             BoxChange::Changed => "Changed since your review",
             BoxChange::New => "New box since your review",
@@ -609,7 +628,8 @@ impl BehaviorInspector {
         } else {
             "Showing the current source when available."
         };
-        self.location.set_tooltip_text(Some(&display_text(&format!("{location}\n{detail}"))));
+        self.location
+            .set_tooltip_text(Some(&display_text(&format!("{location}\n{detail}"))));
         self.scroll_to(&buffer.start_iter());
         true
     }

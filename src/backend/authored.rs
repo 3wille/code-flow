@@ -3,130 +3,15 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::HashSet, fs, io::Write, path::Path, sync::atomic::AtomicBool};
 
-pub const CACHE_FOLDER: &str = "authored-flows-v4";
-
-#[derive(Deserialize)]
-struct Draft {
-    flows: Vec<Group>,
-}
-#[derive(Deserialize)]
-struct Group {
-    title: String,
-    steps: Vec<Step>,
-}
-#[derive(Deserialize)]
-struct Step {
-    purpose: String,
-    depth: usize,
-    parent: Option<usize>,
-    call_label: Option<String>,
-    return_label: Option<String>,
-    files: Vec<usize>,
-    #[serde(default)]
-    references: Vec<usize>,
-}
-
-/// Turn a review trace in depth-first reading order into Flowgen sequence columns.
-/// Descend below the caller, then advance right for the next sibling or resumed level.
-fn review_step_grid(
-    steps: impl Iterator<Item = (usize, Option<usize>)>,
-) -> std::result::Result<Vec<(usize, usize)>, String> {
-    let mut grid = Vec::new();
-    let mut column = 0;
-    let mut ancestors = Vec::new();
-    for (index, (depth, parent)) in steps.enumerate() {
-        if depth > ancestors.len() {
-            return Err(format!(
-                "Missing caller before step {} at depth {depth}.",
-                index + 1
-            ));
-        }
-        if depth < ancestors.len() {
-            column += 1;
-        }
-        ancestors.truncate(depth);
-        if parent != ancestors.last().copied() {
-            return Err(format!(
-                "Step {} has an invalid caller for depth {depth}.",
-                index + 1
-            ));
-        }
-        grid.push((column, depth));
-        ancestors.push(index);
-    }
-    Ok(grid)
-}
-
-fn assemble(draft: Draft, paths: &[&str]) -> Result<Vec<Value>> {
-    let mut assigned = HashSet::new();
-    let mut flows = Vec::new();
-    for group in draft.flows {
-        let mut steps = Vec::new();
-        let grid = review_step_grid(group.steps.iter().map(|s| (s.depth, s.parent)))?;
-        for (step, (sequence, depth)) in group.steps.into_iter().zip(grid) {
-            if step.purpose.trim().is_empty() || step.files.is_empty() {
-                return Err("Pi returned an empty flow step.".into());
-            }
-            let mut files = Vec::new();
-            for id in step.files {
-                if !assigned.insert(id) {
-                    return Err(format!("Pi assigned file {id} twice."));
-                }
-                files.push(
-                    paths
-                        .get(id)
-                        .ok_or("Pi returned an unknown changed file.")?,
-                );
-            }
-            let references = step
-                .references
-                .into_iter()
-                .map(|id| paths.get(id).copied().ok_or("Unknown file reference"))
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            steps.push(json!({
-                "purpose": step.purpose, "sequence": sequence, "depth": depth,
-                "parent": step.parent, "call_label": step.call_label, "return_label": step.return_label,
-                "files": files, "references": references
-            }));
-        }
-        if group.title.trim().is_empty() || steps.is_empty() {
-            return Err("Pi returned an empty flow.".into());
-        }
-        flows.push(json!({"title":group.title,"steps":steps}));
-    }
-    if flows.is_empty() && !paths.is_empty() {
-        return Err("Pi returned no flows.".into());
-    }
-    let missing: Vec<_> = paths
-        .iter()
-        .enumerate()
-        .filter(|(id, _)| !assigned.contains(id))
-        .map(|(_, path)| path)
-        .collect();
-    if !missing.is_empty() {
-        flows.push(json!({"title":"Unassigned changes","steps":[{"purpose":"Review remaining files","sequence":0,"depth":0,"files":missing}]}));
-    }
-    Ok(flows)
-}
+mod pipeline;
+mod support;
+pub use pipeline::generate;
+pub const CACHE_FOLDER: &str = "authored-flows-v7";
 
 fn resolve_authored(repo: &Clone<'_>, review: &Review, raw: &Value) -> Result<Vec<Value>> {
     let paths: Vec<_> = review.files.iter().map(|f| f.path.as_str()).collect();
-    // Older Pi integrations can still return the review-step format. A graph
-    // with missing or incorrect anchors must not silently become a legacy view.
-    if raw["flows"].as_array().is_some_and(|groups| {
-        groups.iter().all(|group| {
-            group["steps"].as_array().is_some_and(|steps| {
-                steps.iter().all(|s| {
-                    s.get("files").is_some() && s.get("id").is_none() && s.get("anchors").is_none()
-                })
-            })
-        })
-    }) {
-        return assemble(
-            serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?,
-            &paths,
-        );
-    }
+    // Newly authored traces must resolve to real anchored boxes. The canvas
+    // can still open saved legacy exports; a file list isn't a successful draft.
     let renames: Vec<_> = review
         .files
         .iter()
@@ -167,64 +52,237 @@ catch (e) { console.error('Invalid Flowgen trace: ' + e.message); process.exitCo
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
-pub fn generate(root: &Path, review: &Review, cancel: &AtomicBool) -> Result<Vec<u8>> {
-    let repo = Clone::open(root, Some(cancel))?;
-    let _guard = repo.review_lock(false)?;
-    let dir = state_dir().join(CACHE_FOLDER);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let cache = dir.join(format!("{}-{}.json", review.merge, review.head));
-    if let Some(bytes) = cached_bundle(&cache)? {
-        return Ok(bytes);
-    }
-    // Only one author may publish this comparison. Chat can read the same checkout.
-    let _author = super::try_file_lock(
-        &cache.with_extension("lock"),
-        true,
-        "Flowgen is already generating flows for this comparison.",
-    )?;
-    if let Some(bytes) = cached_bundle(&cache)? {
-        return Ok(bytes);
-    }
-    if repo.resolve("HEAD")? != review.head {
-        return Err("Checkout changed. Reopen the review.".into());
-    }
-    repo.clean()?;
-    let excerpt = (150_000 / review.files.len().max(1)).min(12000);
-    let files: Vec<_> = review.files.iter().enumerate().map(|(id, f)| json!({
-        "id":id,"path":f.path,"status":f.status,"patch_excerpt":f.patch.chars().take(excerpt).collect::<String>()
-    })).collect();
-    let mut snapshot = json!({"merge":review.merge,"head":review.head,"files":files});
-    let (flows, runtime) = loop {
-        let (text, runtime) = pi::author(&repo, &snapshot, include_str!("../../flowgen/author.md"), cancel)
-            .map_err(|error| {
-                if error.contains("invalid_api_key") || error.contains("(401)") {
-                    return "Pi authentication failed. Update the credential for your configured Pi provider, or clear Use Pi for a rules-only review.".to_owned();
-                }
-                error
-            })?;
-        let trimmed = text.trim();
-        let body = trimmed
-            .strip_prefix("```json")
-            .and_then(|s| s.strip_suffix("```"))
-            .unwrap_or(trimmed);
-        let result = serde_json::from_str(body.trim())
-            .map_err(|e| format!("Invalid Flowgen JSON: {e}"))
-            .and_then(|draft| resolve_authored(&repo, review, &draft));
-        match result {
-            Ok(groups) => break (groups, runtime),
-            Err(error)
-                if error.starts_with("Invalid Flowgen") && snapshot.get("correction").is_none() =>
-            {
-                snapshot["correction"] = json!({"validation_error":error,"previous_draft":text});
-            }
-            Err(error) => return Err(error),
+fn draft_json(text: &str) -> Result<Value> {
+    let text = text.trim();
+    let body = text
+        .strip_prefix("```json")
+        .and_then(|s| s.strip_suffix("```"))
+        .unwrap_or(text);
+    serde_json::from_str(body.trim()).map_err(|e| format!("Invalid Flowgen JSON: {e}"))
+}
+
+fn plan_titles(plan: &Value) -> Result<Vec<String>> {
+    let items = plan["titles"]
+        .as_array()
+        .filter(|items| (1..=4).contains(&items.len()))
+        .ok_or("Pi’s plan must contain one to four flows.")?;
+    let mut titles = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let title = item
+            .as_str()
+            .ok_or_else(|| format!("Pi’s plan title {} is not text.", index + 1))?;
+        let title = title
+            .split(|c: char| c.is_whitespace() || c.is_control())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if title.is_empty() {
+            return Err(format!("Pi’s plan title {} is empty.", index + 1));
         }
-    };
-    let bytes = serde_json::to_vec_pretty(&json!({"format":"flowgen-pr-review-v1","merge":review.merge,"head":review.head,"author":runtime,"flows":flows})).map_err(|e|e.to_string())?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    tmp.write_all(&bytes).map_err(|e| e.to_string())?;
-    tmp.persist(cache).map_err(|e| e.to_string())?;
-    Ok(bytes)
+        if titles.contains(&title) {
+            return Err("Pi’s plan repeats a flow title.".into());
+        }
+        titles.push(title);
+    }
+    Ok(titles)
+}
+
+#[cfg(test)]
+#[test]
+fn validates_plan_before_starting_any_flow() {
+    assert_eq!(
+        plan_titles(&draft_json("```json\n{\"titles\":[\" Open form \",\"Save\"]}\n```").unwrap())
+            .unwrap(),
+        ["Open form", "Save"]
+    );
+    for invalid in [
+        json!({"titles":[]}),
+        json!({"titles":["A","A "]}),
+        json!({"titles":["\n"]}),
+        json!({"titles":[42]}),
+        json!({"titles":["A","B","C","D","E"]}),
+    ] {
+        assert!(plan_titles(&invalid).is_err());
+    }
+    let long = "Verify that fully cancelling a discounted Italian invoice preserves the expected positions and totals in the resulting document";
+    assert_eq!(
+        plan_titles(&json!({"titles":[format!("{long}\n in the editor")]})).unwrap(),
+        [format!("{long} in the editor")]
+    );
+}
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+struct FileRole {
+    id: usize,
+    flow: Option<usize>,
+    why: String,
+}
+
+fn file_roles(plan: &Value, files: usize, flows: usize) -> Result<Vec<FileRole>> {
+    let roles: Vec<FileRole> = serde_json::from_value(plan["files"].clone())
+        .map_err(|_| "Pi’s plan needs a file ID, flow index or null, and reason for every file.")?;
+    let mut seen = std::collections::HashSet::new();
+    for role in &roles {
+        if role.id >= files
+            || !seen.insert(role.id)
+            || role.flow.is_some_and(|flow| flow >= flows)
+            || role.why.trim().is_empty()
+        {
+            return Err(format!(
+                "Invalid or duplicate file assignment for ID {}.",
+                role.id
+            ));
+        }
+    }
+    if seen.len() != files {
+        return Err("Pi’s plan does not account for every changed file.".into());
+    }
+    Ok(roles)
+}
+
+fn apply_file_roles(
+    groups: &mut Vec<Value>,
+    slots: &[usize],
+    paths: &[&str],
+    roles: &[FileRole],
+    classified: bool,
+) -> Result<()> {
+    // The earliest published diagram owns shared source. A supporting entry
+    // may explain a patch but never becomes an execution step or an edge.
+    let mut owned = HashSet::new();
+    for group in groups.iter_mut() {
+        let steps = group["steps"]
+            .as_array_mut()
+            .ok_or("Invalid saved diagram.")?;
+        for step in steps.iter_mut() {
+            step["files"]
+                .as_array_mut()
+                .ok_or("Missing diagram files.")?
+                .retain(|p| p.as_str().is_some_and(|s| owned.insert(s.to_owned())));
+        }
+        steps.retain(|s| !s["files"].as_array().unwrap().is_empty());
+    }
+    let mut pending = Vec::new();
+    let mut unassigned = Vec::new();
+    for role in roles {
+        let path = paths[role.id];
+        if owned.contains(path) {
+            continue;
+        }
+        let entry = json!({"purpose":role.why.trim(),"files":[path]});
+        match role.flow {
+            Some(slot) => match slots.iter().position(|&s| s == slot) {
+                Some(i) => groups[i]["steps"].as_array_mut().unwrap().push(entry),
+                None => pending.push(entry),
+            },
+            None if classified => unassigned.push(entry),
+            None => pending.push(entry),
+        }
+    }
+    for (title, steps) in [
+        ("Pending flow assignments", pending),
+        ("Unassigned changes", unassigned),
+    ] {
+        if !steps.is_empty() {
+            groups.push(json!({"title":title,"steps":steps}));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn planned_support_preserves_diagram_ownership_and_accounts_for_remaining_files() {
+    let plan = json!({"files":[
+        {"id":0,"flow":null,"why":"Implements reopening"},
+        {"id":1,"flow":0,"why":"Tests reopening"},
+        {"id":2,"flow":null,"why":"Role is unclear"}
+    ]});
+    assert!(file_roles(&plan, 4, 1).is_err());
+    let roles = file_roles(&plan, 3, 1).unwrap();
+    let mut groups = vec![json!({"steps":[{"node":"Reopen","files":["implementation"]}]})];
+    apply_file_roles(
+        &mut groups,
+        &[0],
+        &["implementation", "test", "unknown"],
+        &roles,
+        true,
+    )
+    .unwrap();
+    assert_eq!(groups[0]["steps"][0]["node"], "Reopen");
+    assert_eq!(
+        groups[0]["steps"][1],
+        json!({"purpose":"Tests reopening","files":["test"]})
+    );
+    assert_eq!(groups[1]["steps"][0]["files"], json!(["unknown"]));
+}
+
+pub enum Progress<'a> {
+    Status(&'a str),
+    Plan(&'a [String], usize),
+    /// A durable, reviewable snapshot; every Git patch has an owner even
+    /// while some of the diagrams and supporting-file explanations are pending.
+    Ready(&'a [u8], usize, usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Overview,
+    Diagrams,
+}
+
+fn overview_groups(
+    titles: &[String],
+    descriptions: &[String],
+    paths: &[&str],
+    roles: &[FileRole],
+) -> Vec<Value> {
+    let mut groups: Vec<_> = titles
+        .iter()
+        .enumerate()
+        .map(|(i, title)| json!({"title":title,"description":descriptions.get(i),"steps":[]}))
+        .collect();
+    groups.push(json!({"title":"Unassigned changes","steps":[]}));
+    for role in roles {
+        groups[role.flow.unwrap_or(titles.len())]["steps"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"purpose":role.why.trim(),"files":[paths[role.id]]}));
+    }
+    groups.retain(|group| !group["steps"].as_array().unwrap().is_empty());
+    groups
+}
+
+#[cfg(test)]
+#[test]
+fn overview_is_reviewable_without_a_diagram_and_keeps_unassigned_files() {
+    let roles = file_roles(
+        &json!({"files":[
+            {"id":0,"flow":0,"why":"Adds the entry point"},
+            {"id":1,"flow":0,"why":"Exercises the entry point"},
+            {"id":2,"flow":null,"why":"Connection unclear"}
+        ]}),
+        3,
+        2,
+    )
+    .unwrap();
+    let groups = overview_groups(
+        &["Open invoice".into(), "Empty".into()],
+        &["Reopen a rejected invoice so it can be corrected.".into()],
+        &["a", "b", "c"],
+        &roles,
+    );
+    assert_eq!(groups.len(), 2);
+    assert_eq!(
+        groups[0]["steps"][1]["purpose"],
+        "Exercises the entry point"
+    );
+    assert_eq!(
+        groups[0]["description"],
+        "Reopen a rejected invoice so it can be corrected."
+    );
+    assert_eq!(groups[1]["steps"][0]["files"], json!(["c"]));
+    assert!(groups.iter().all(|group| group.get("graph").is_none()));
 }
 
 fn cached_bundle(path: &Path) -> Result<Option<Vec<u8>>> {
@@ -239,7 +297,16 @@ pub fn cached_comparison(merge: &str, head: &str) -> Result<Option<Vec<u8>>> {
     if !super::pinned_sources::valid_oid(merge) || !super::pinned_sources::valid_oid(head) {
         return Err("Invalid saved flow revision.".into());
     }
-    cached_bundle(&state_dir().join(CACHE_FOLDER).join(format!("{merge}-{head}.json")))
+    for version in [CACHE_FOLDER, "authored-flows-v6"] {
+        if let Some(bytes) = cached_bundle(
+            &state_dir()
+                .join(version)
+                .join(format!("{merge}-{head}.json")),
+        )? {
+            return Ok(Some(bytes));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -295,48 +362,5 @@ mod tests {
         assert!(resolve_authored(&repo, &review, &draft)
             .unwrap_err()
             .contains("matched 0 lines"));
-    }
-
-    #[test]
-    fn lays_out_nested_calls_then_resumes_the_caller_level() {
-        let steps = [
-            (0, None),
-            (1, Some(0)),
-            (2, Some(1)),
-            (1, Some(0)),
-            (0, None),
-        ];
-        assert_eq!(
-            review_step_grid(steps.into_iter()).unwrap(),
-            [(0, 0), (0, 1), (0, 2), (1, 1), (2, 0)]
-        );
-        assert!(review_step_grid([(0, None), (2, Some(0))].into_iter()).is_err());
-        assert!(review_step_grid([(0, None), (0, None), (1, Some(0))].into_iter()).is_err());
-    }
-    #[test]
-    fn preserves_branch_guard_and_return_in_authored_export() {
-        let draft = serde_json::from_value(json!({"flows":[{"title":"Connect","steps":[
-            {"purpose":"connect","depth":0,"files":[0]},
-            {"purpose":"reuse","depth":1,"parent":0,"files":[1],"call_label":"matching VAT","return_label":"connected account"},
-            {"purpose":"replace","depth":1,"parent":0,"files":[2],"call_label":"changed VAT"}
-        ]}]})).unwrap();
-        let export = assemble(draft, &["connect", "reuse", "replace"]).unwrap();
-        let steps = &export[0]["steps"];
-        assert_eq!(steps[1]["call_label"], "matching VAT");
-        assert_eq!(steps[1]["return_label"], "connected account");
-        assert_eq!(steps[2]["call_label"], "changed VAT");
-        assert!(steps[2]["return_label"].is_null());
-    }
-    #[test]
-    fn keeps_one_patch_per_path_with_shared_references_and_missing_files() {
-        let draft = |ids: &[usize]| {
-            serde_json::from_value(json!({"flows":[{"title":"Account","steps":[{"purpose":"Connect","depth":0,"files":ids,"references":[1]}]}]})).unwrap()
-        };
-        let paths = ["a", "b"];
-        let groups = assemble(draft(&[0]), &paths).unwrap();
-        assert_eq!(groups[0]["steps"][0]["references"], json!(["b"]));
-        assert_eq!(groups[1]["steps"][0]["files"], json!(["b"]));
-        assert!(assemble(draft(&[0, 0]), &paths).is_err());
-        assert!(assemble(draft(&[2]), &paths).is_err());
     }
 }

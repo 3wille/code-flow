@@ -78,6 +78,13 @@ label.stat-files { color: @cf_text_dim; }
 .behavior-progress trough { min-height: 4px; background-color: @cf_line; border: none; }
 .behavior-progress progress { min-height: 4px; background-color: @cf_good; border: none; }
 .behavior-nav-label { color: @cf_text_dim; }
+.behavior-flow-description {
+    color: @cf_text;
+    background-color: @cf_panel;
+    border: 1px solid @cf_line;
+    border-radius: 6px;
+    padding: 8px 12px;
+}
 button.behavior-nav-key { padding: 1px 7px; min-height: 20px; min-width: 16px; font-size: 9pt; }
 button.behavior-box-title, button.behavior-box-title:hover { min-height: 0; min-width: 0; border: none; border-radius: 2px; background: transparent; padding: 0; }
 .behavior-approve { padding: 1px 3px; }

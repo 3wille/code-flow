@@ -13,8 +13,9 @@ mod zoom;
 
 use gtk::prelude::*;
 use gtk::{Orientation::Horizontal as H, Orientation::Vertical as V};
+pub(crate) use model::patch_text;
 pub use model::{group, is_spec, FilePatch, COLUMNS};
-use model::{patch_text, PatchText, Rect};
+use model::{PatchText, Rect};
 use progress::Progress;
 use std::{
     cell::{Cell, RefCell},
@@ -69,6 +70,8 @@ pub struct Canvas {
     search_count: gtk::Label,
 
     flow: RefCell<Option<review_flow::ReviewFlow>>,
+    folder_backup: RefCell<Option<review_flow::ReviewFlow>>,
+    updating_flows: Cell<bool>,
     graph_group: Cell<usize>,
     graph: std::cell::OnceCell<behavior_graph::BehaviorGraph>,
     files: Vec<FilePatch>,
@@ -80,7 +83,7 @@ pub struct Canvas {
     progress: Progress,
     approved: RefCell<Vec<HashSet<usize>>>,
     approved_boxes: RefCell<HashSet<String>>,
-    box_changes: progress::BoxChanges,
+    box_changes: RefCell<progress::BoxChanges>,
     viewed: RefCell<HashSet<usize>>,
     open: Option<OpenFile>,
     changed: RefCell<Option<Box<dyn Fn()>>>,
@@ -115,6 +118,20 @@ impl Canvas {
             .is_some_and(|f| f.author.is_some())
     }
 
+    pub fn has_diagrams(&self) -> bool {
+        self.flow
+            .borrow()
+            .as_ref()
+            .is_some_and(|f| f.graphs.iter().any(Option::is_some))
+    }
+
+    pub fn folder_view_of_diagrams(&self) -> bool {
+        self.folder_backup
+            .borrow()
+            .as_ref()
+            .is_some_and(|f| f.graphs.iter().any(Option::is_some))
+    }
+
     pub fn new(
         files: Vec<FilePatch>,
         scope: &str,
@@ -125,14 +142,20 @@ impl Canvas {
     ) -> Result<Rc<Self>, String> {
         let progress = Progress::open(scope, merge, head)?;
         let patches: Vec<_> = files.iter().map(|f| patch_text(&f.patch)).collect();
-        let paths = files.iter().enumerate().map(|(i, f)| (f.path.clone(), i)).collect();
+        let paths = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.path.clone(), i))
+            .collect();
         let flow = bundle
             .map(|bytes| {
                 review_flow::ReviewFlow::load(bytes, merge, head, &paths, &files, &patches)
             })
             .transpose()?;
         let box_changes = match &flow {
-            Some(flow) => progress.reconcile_boxes(&flow.box_reviews, &files).map_err(|e| e.to_string())?,
+            Some(flow) => progress
+                .reconcile_boxes(&flow.box_reviews, &files)
+                .map_err(|e| e.to_string())?,
             None => progress::BoxChanges::default(),
         };
         let approved_boxes = progress.approved_boxes().map_err(|e| e.to_string())?;
@@ -183,14 +206,21 @@ impl Canvas {
         help.set_visible(flow.is_none());
         tools.pack_start(&help, true, true, 12);
         let legend = review_flow::legend();
-        legend.set_visible(flow.is_some());
+        legend.set_no_show_all(true);
+        legend.set_visible(
+            flow.as_ref()
+                .is_some_and(review_flow::ReviewFlow::has_connections),
+        );
         tools.pack_start(&legend, false, false, 4);
         tools.pack_end(&import, false, false, 0);
         widget.pack_start(&tools, false, false, 0);
         let references = gtk::CheckButton::with_label("Reference mode");
         let all_connections = gtk::CheckButton::with_label("Show all connections");
         all_connections.set_no_show_all(true);
-        all_connections.set_visible(flow.is_some());
+        all_connections.set_visible(
+            flow.as_ref()
+                .is_some_and(review_flow::ReviewFlow::has_connections),
+        );
         all_connections.set_tooltip_text(Some(
             "Draw the complete paths between callers and called methods.",
         ));
@@ -206,8 +236,6 @@ impl Canvas {
         let related = gtk::MenuButton::new();
         related.set_label("Related diffs");
         related.set_no_show_all(true);
-        let credit = gtk::Label::new(flow.as_ref().and_then(|f| f.author.as_deref()));
-        credit.set_no_show_all(true);
         let has_initial_flow = flow.is_some();
         picker.set_no_show_all(true);
         if let Some(flow) = &flow {
@@ -218,15 +246,29 @@ impl Canvas {
             picker.set_active(Some(0));
             picker.show();
         }
+        let flow_label = gtk::Label::new(Some("Flow"));
+        flow_label.set_no_show_all(true);
+        flow_label.set_visible(has_initial_flow);
+        crate::theme::style(&flow_label, "muted");
+        row.pack_start(&flow_label, false, false, 0);
         row.pack_start(&picker, false, false, 0);
         row.pack_start(&related, false, false, 0);
         row.pack_start(&all_connections, false, false, 0);
-        credit.set_ellipsize(pango::EllipsizeMode::End);
-        credit.set_tooltip_text(credit.text().as_str().into());
-        row.pack_start(&credit, false, false, 0);
-        credit.set_visible(flow.as_ref().is_some_and(|f| f.author.is_some()));
-        row.pack_start(&references, false, false, 8);
-        widget.pack_start(&row, false, false, 0);
+        row.pack_end(&references, false, false, 0);
+        let flow_description = gtk::Label::new(None);
+        flow_description.set_no_show_all(true);
+        flow_description.set_xalign(0.0);
+        flow_description.set_line_wrap(true);
+        flow_description.set_line_wrap_mode(pango::WrapMode::WordChar);
+        flow_description.set_max_width_chars(100);
+        flow_description.set_selectable(true);
+        flow_description.set_margin(8);
+        crate::theme::style(&flow_description, "behavior-flow-description");
+        let flow_row = gtk::Box::new(V, 0);
+        flow_row.pack_start(&row, false, false, 0);
+        flow_row.pack_start(&flow_description, false, false, 0);
+        widget.pack_start(&flow_row, false, false, 0);
+        widget.reorder_child(&flow_row, 0);
 
         let search_bar = gtk::Box::new(H, 8);
         search_bar.set_no_show_all(true);
@@ -323,6 +365,8 @@ impl Canvas {
             search_entry,
             search_count,
             flow: RefCell::new(flow),
+            folder_backup: RefCell::default(),
+            updating_flows: Cell::new(false),
             graph_group: Cell::new(0),
             graph: std::cell::OnceCell::new(),
             files,
@@ -334,7 +378,7 @@ impl Canvas {
             progress,
             approved: RefCell::new(approved),
             approved_boxes: RefCell::new(approved_boxes),
-            box_changes,
+            box_changes: RefCell::new(box_changes),
             viewed: RefCell::new(viewed),
             open,
             changed: RefCell::default(),
@@ -360,7 +404,7 @@ impl Canvas {
         let graph = behavior_graph::BehaviorGraph::new(
             &canvas,
             &split,
-            [tools, row, location],
+            [tools, flow_row, location],
             &import,
             &picker,
         );
@@ -381,7 +425,27 @@ impl Canvas {
         });
         update_links(&picker);
         picker.connect_changed(update_links);
+        let update_description = glib::clone!(@weak canvas, @weak flow_description => move |picker: &gtk::ComboBoxText| {
+            let flow = canvas.flow.borrow();
+            let text = picker.active().and_then(|i| {
+                let flow = flow.as_ref()?;
+                flow.descriptions.get(i as usize)?.as_deref()
+            });
+            flow_description.set_text(text.unwrap_or(""));
+            flow_description.set_visible(text.is_some());
+            if let Some(flow) = flow.as_ref() {
+                let title = picker.active().and_then(|i| flow.titles.get(i as usize));
+                let tooltip = title.map(|title| match &flow.author {
+                    Some(author) => format!("{title}\n{author}"),
+                    None => title.clone(),
+                });
+                picker.set_tooltip_text(tooltip.as_deref());
+            }
+        });
+        update_description(&picker);
+        picker.connect_changed(update_description.clone());
         picker.connect_changed(glib::clone!(@weak canvas => move |picker| {
+            if canvas.updating_flows.get() { return }
             if let Some(column) = picker.active() {
                 let was_graph = canvas.behavior().is_some();
                 canvas.graph_group.set(column as usize);
@@ -399,21 +463,21 @@ impl Canvas {
         }));
         let merge = merge.to_owned();
         let head = head.to_owned();
-        let saved_flow = RefCell::new(None);
         import.connect_clicked(glib::clone!(@weak canvas => move |button| {
             if has_initial_flow {
-                let previous = canvas.flow.replace(saved_flow.take());
-                saved_flow.replace(previous);
+                let previous = canvas.flow.replace(canvas.folder_backup.take());
+                canvas.folder_backup.replace(previous);
                 canvas.graph_group.set(0);
                 let showing = canvas.flow.borrow().is_some();
                 button.set_label(if showing { "Back to folders" } else { "Review by flow" });
                 picker.set_visible(showing);
-                credit.set_visible(showing && canvas.is_authored());
+                flow_label.set_visible(showing);
                 related.set_visible(showing && picker.active().is_some_and(|i|canvas.flow.borrow().as_ref().is_some_and(|f|!f.links[i as usize].is_empty())));
                 canvas.clear_selection();
                 canvas.active.set(None);
                 canvas.render();
                 picker.set_active(Some(0));
+                update_description(&picker);
                 canvas.pan_to((0.0, 0.0));
             } else {
                 canvas.graph_group.set(0);
@@ -421,15 +485,15 @@ impl Canvas {
                 picker.remove_all();
                 if let Some(flow) = canvas.flow.borrow().as_ref() {
                     for title in &flow.titles { picker.append_text(title); }
-                    credit.set_text(flow.author.as_deref().unwrap_or(""));
-                    credit.set_tooltip_text(flow.author.as_deref());
                 }
                 picker.set_visible(canvas.shows_flow());
-                credit.set_visible(canvas.is_authored());
+                flow_label.set_visible(canvas.shows_flow());
                 if canvas.shows_flow() {picker.set_active(Some(0));}
+                update_description(&picker);
             }
-            legend.set_visible(canvas.shows_flow());
-            canvas.all_connections.set_visible(canvas.shows_flow());
+            let connections = canvas.flow.borrow().as_ref().is_some_and(review_flow::ReviewFlow::has_connections);
+            legend.set_visible(connections);
+            canvas.all_connections.set_visible(connections);
             help.set_visible(!canvas.shows_flow());
         }));
         for (button, action) in [(&zoom_in, 1.2), (&zoom_out, 1.0 / 1.2), (&reset, 0.0)] {

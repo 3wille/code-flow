@@ -45,12 +45,14 @@ pub fn clear(container: &impl IsA<gtk::Container>) {
 }
 
 pub struct Progress {
+    pub browse: gtk::Button,
     pub widget: gtk::Box,
     title: gtk::Label,
     bar: gtk::ProgressBar,
     steps: Vec<gtk::Label>,
     spinner: gtk::Spinner,
     detail: gtk::Label,
+    plan: gtk::Label,
     pub button: gtk::Button,
     stage: std::cell::Cell<usize>,
 }
@@ -88,26 +90,53 @@ impl Progress {
         detail.set_max_width_chars(90);
         row.pack_start(&detail, true, true, 0);
         widget.pack_start(&row, false, false, 0);
+        let plan = label("", &[]);
+        plan.set_line_wrap(true);
+        widget.pack_start(&plan, false, false, 0);
         let button = button("Cancel build");
         button.set_halign(gtk::Align::Start);
-        widget.pack_start(&button, false, false, 0);
+        let actions = hbox(8);
+        let browse = gtk::Button::with_label("Browse pinned diff");
+        browse.set_no_show_all(true);
+        actions.pack_start(&button, false, false, 0);
+        actions.pack_start(&browse, false, false, 0);
+        widget.pack_start(&actions, false, false, 0);
         Self {
+            browse,
             widget,
             title,
             bar,
             steps,
             spinner,
             detail,
+            plan,
             button,
             stage: 0.into(),
         }
     }
     pub fn start(&self) {
+        self.browse.hide();
+        self.plan.hide();
         self.title.set_text("Building diff map");
         self.button.set_label("Cancel build");
         self.button.set_sensitive(true);
         self.spinner.start();
         self.update(0, "Preparing the review clone…", 0.);
+    }
+    pub fn plan(&self, titles: &[String], done: usize) {
+        let mut text = format!("Flow plan · {done}/{} ready", titles.len());
+        for (index, title) in titles.iter().enumerate() {
+            let marker = if index < done {
+                "✓"
+            } else if index == done {
+                "→"
+            } else {
+                "○"
+            };
+            text.push_str(&format!("\n{marker} {}", display_text(title)));
+        }
+        self.plan.set_text(&text);
+        self.plan.show();
     }
     pub fn update(&self, stage: usize, detail: &str, fraction: f64) {
         self.stage.set(stage);

@@ -85,6 +85,13 @@ pub struct PatchText {
 }
 
 impl PatchText {
+    /// Exact source lines edited by Git, excluding context and metadata.
+    pub(crate) fn edited_lines(&self, base: bool) -> impl Iterator<Item = usize> + '_ {
+        self.review_rows
+            .iter()
+            .filter_map(move |&row| self.source_line(row, base))
+    }
+
     /// Sorted displayed row IDs. Each +/- row counts once. A file metadata
     /// block (rename, permissions, binary, or empty file) is one review item.
     pub(super) fn review_rows(&self) -> &[usize] {

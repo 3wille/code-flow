@@ -36,7 +36,7 @@ fn batch<'a>(root: &Path, mode: &str, lines: impl Iterator<Item = &'a String>) -
     )
 }
 
-fn read(root: &Path, specs: BTreeSet<String>) -> Result<Sources> {
+pub(super) fn read(root: &Path, specs: BTreeSet<String>) -> Result<Sources> {
     // Bound the batch before requesting any contents. Unavailable source
     // simply leaves its box open on the next revision.
     const MAX_BLOB: usize = 1024 * 1024;

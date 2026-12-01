@@ -2,6 +2,28 @@ use super::*;
 use serde_json::json;
 use tempfile::TempDir;
 
+/// Install a local Node RPC double in an isolated PATH, including Pi's npm
+/// entry point on Windows. No user configuration or model is involved.
+pub(super) fn install_test_pi(bin: &Path, contents: &str) {
+    fs::create_dir_all(bin).unwrap();
+    #[cfg(unix)]
+    let script = bin.join("pi");
+    #[cfg(windows)]
+    let script = {
+        let package = bin.join("node_modules/@earendil-works/pi-coding-agent");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("package.json"), r#"{"bin":{"pi":"pi.cjs"}}"#).unwrap();
+        fs::write(bin.join("pi.cmd"), "@exit /b 1\r\n").unwrap();
+        package.join("pi.cjs")
+    };
+    fs::write(&script, contents.replace("\r\n", "\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 /// All Git operations use disposable directories and local-only repositories.
 struct Fixture {
     temp: TempDir,
@@ -96,6 +118,95 @@ impl Fixture {
 }
 
 #[test]
+fn a_failed_middle_diagram_preserves_complete_diff_and_resumes_only_missing_work() {
+    const CHILD: &str = "CODE_FLOW_RESUME_TEST_CHILD";
+    if let Some(root) = env::var_os(CHILD) {
+        let root = PathBuf::from(root);
+        let repo = Clone::open(&root, None).unwrap();
+        let (head, merge) = (
+            repo.resolve("HEAD").unwrap(),
+            repo.resolve("HEAD^").unwrap(),
+        );
+        let review = Review {
+            files: comparison_patches(&merge, &head, |a| repo.git(a), |_, _, _| {}).unwrap(),
+            head,
+            merge,
+            scope: "test".into(),
+        };
+        let state = PathBuf::from(env::var_os("XDG_STATE_HOME").unwrap());
+        let snapshots = std::cell::RefCell::new(Vec::new());
+        let generate = || {
+            authored::generate(
+                &root,
+                &review,
+                &AtomicBool::new(false),
+                &|p| {
+                    if let authored::Progress::Ready(bytes, _, _) = p {
+                        crate::canvas::Canvas::validate_review(bytes, &review).unwrap(); // every patch, exactly once
+                        snapshots
+                            .borrow_mut()
+                            .push(serde_json::from_slice::<Value>(bytes).unwrap());
+                    }
+                },
+                &pi::Selection::default(),
+                authored::Mode::Diagrams,
+            )
+        };
+        assert!(generate().unwrap_err().contains("2/3 diagrams ready"));
+        let saved = snapshots.take();
+        assert_eq!(saved.first().unwrap()["flows"][0]["title"], "Accept");
+        assert_eq!(saved.last().unwrap()["flows"][1]["title"], "Finish");
+        fs::write(state.join("retry"), []).unwrap();
+        fs::write(state.join("requests"), []).unwrap();
+        let finished = generate().unwrap();
+        let bundle: Value = serde_json::from_slice(&finished).unwrap();
+        for i in [0, 1] {
+            // Stable slot, source anchors and links; no renumbering approvals.
+            assert_eq!(
+                bundle["flows"][i]["graph"],
+                saved.last().unwrap()["flows"][i]["graph"]
+            );
+            assert_eq!(
+                snapshots.borrow()[0]["flows"][i]["graph"],
+                bundle["flows"][i]["graph"]
+            );
+        }
+        assert_eq!(bundle["flows"][2]["title"], "Change");
+        assert_eq!(generate().unwrap(), finished);
+        assert_eq!(
+            fs::read_to_string(state.join("requests")).unwrap(),
+            "explain:1\n"
+        );
+        return;
+    }
+    let fixture = Fixture::new();
+    for file in ["a.ts", "b.ts", "c.ts"] {
+        fs::write(
+            fixture.source.join(file),
+            "export function run() {\n  return 1;\n}\n",
+        )
+        .unwrap();
+    }
+    fixture.commit("Three independent behaviors");
+    let bin = fixture.temp.path().join("bin");
+    install_test_pi(&bin, include_str!("../../tests/fixtures/trace-pi.cjs"));
+    let path = env::join_paths(
+        std::iter::once(bin).chain(env::split_paths(&env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = Command::new(env::current_exe().unwrap()).args(["--exact",
+        "backend::tests::a_failed_middle_diagram_preserves_complete_diff_and_resumes_only_missing_work","--nocapture"])
+        .env(CHILD,&fixture.source).env("PATH",path).env("HOME",fixture.temp.path())
+        .env("XDG_STATE_HOME",fixture.temp.path()).env("PI_CODING_AGENT_DIR",fixture.temp.path().join("settings")).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn branch_comparison_preserves_literal_paths_renames_and_file_commits() {
     let f = Fixture::new();
     git(&f.source, &["switch", "-qc", "topic"]);
@@ -139,7 +250,13 @@ fn branch_comparison_preserves_literal_paths_renames_and_file_commits() {
     assert_eq!(git(&f.clone, &["branch", "--show-current"]), "");
     assert_eq!(git(&f.source, &["branch", "--show-current"]), "topic");
     git(&f.clone, &["checkout", "--detach", &f.initial]);
-    let replay = historical_patches(&f.clone, &review.merge, &review.head, &AtomicBool::new(false)).unwrap();
+    let replay = historical_patches(
+        &f.clone,
+        &review.merge,
+        &review.head,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
     assert_eq!(replay.len(), review.files.len());
     for (old, original) in replay.iter().zip(&review.files) {
         assert_eq!(old.path, original.path);
@@ -200,6 +317,74 @@ fn unsafe_checkouts_invalid_refs_dirty_files_and_busy_operations_are_refused() {
     assert!(build(&f.clone, "main", "main", None, &cancel, |_, _, _| {})
         .unwrap_err()
         .contains("cancelled"));
+}
+
+#[test]
+fn pinned_review_includes_every_changed_file_and_its_complete_git_patch() {
+    let f = Fixture::new();
+    let original = (0..60).map(|i| format!("line {i}\n")).collect::<String>();
+    fs::write(f.source.join("modified"), &original).unwrap();
+    fs::write(f.source.join("before"), "rename this file\n").unwrap();
+    let base = f.commit("Comparison base");
+    fs::write(
+        f.source.join("modified"),
+        original
+            .replace("line 2\n", "first replacement\n")
+            .replace("line 55\n", "second replacement\n"),
+    )
+    .unwrap();
+    fs::rename(f.source.join("before"), f.source.join("after")).unwrap();
+    fs::remove_file(f.source.join("base")).unwrap();
+    fs::write(f.source.join("added"), "new file\n").unwrap();
+    fs::write(f.source.join("binary"), [0, 1, 2, 255]).unwrap();
+    let head = f.commit("PR changes");
+    let files = comparison_patches(
+        &base,
+        &head,
+        |args| run(&f.source, "git", args, None),
+        |_, _, _| {},
+    )
+    .unwrap();
+    let mut actual: Vec<_> = files
+        .iter()
+        .map(|file| (file.status.as_str(), file.path.as_str()))
+        .collect();
+    actual.sort_unstable();
+    assert_eq!(
+        actual,
+        [
+            ("A", "added"),
+            ("A", "binary"),
+            ("D", "base"),
+            ("M", "modified"),
+            ("R100", "after")
+        ]
+    );
+    let full = run(
+        &f.source,
+        "git",
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--find-renames",
+            "--unified=3",
+            &base,
+            &head,
+            "--",
+        ],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        files
+            .iter()
+            .map(|file| file.patch.as_str())
+            .collect::<String>()
+            .as_bytes(),
+        full
+    );
 }
 
 #[test]

@@ -63,11 +63,20 @@ struct Bundle {
     head: String,
     flows: Vec<Flow>,
     author: Option<serde_json::Value>,
+    #[serde(default)]
+    file_roles: Vec<FileRole>,
+}
+
+#[derive(Deserialize)]
+struct FileRole {
+    path: String,
+    why: String,
 }
 
 #[derive(Deserialize)]
 struct Flow {
     title: String,
+    description: Option<String>,
     steps: Vec<Step>,
     graph: Option<Graph>,
 }
@@ -281,10 +290,7 @@ fn flow_grid(steps: &[Step]) -> Result<Vec<(usize, usize)>, String> {
                     steps
                         .get(p)
                         .is_some_and(|caller| caller.depth == Some(expected))
-                }) =>
-            {
-                ()
-            }
+                }) => {}
             _ => return Err(format!("Invalid caller for review step '{}'", step.purpose)),
         }
         if !occupied.insert(cell) {
@@ -300,6 +306,8 @@ fn flow_grid(steps: &[Step]) -> Result<Vec<(usize, usize)>, String> {
 
 pub(super) struct ReviewFlow {
     pub titles: Vec<String>,
+    pub descriptions: Vec<Option<String>>,
+    pub file_roles: HashMap<String, String>,
     pub graphs: Vec<Option<Graph>>,
     pub box_reviews: Vec<Vec<BoxReview>>,
     pub step_nodes: Vec<Vec<Option<String>>>,
@@ -315,6 +323,11 @@ pub(super) struct ReviewFlow {
 }
 
 impl ReviewFlow {
+    pub(super) fn has_connections(&self) -> bool {
+        self.graphs.iter().any(Option::is_some)
+            || self.parents.iter().flatten().any(Option::is_some)
+    }
+
     pub(super) fn load(
         bytes: &[u8],
         merge: &str,
@@ -325,7 +338,13 @@ impl ReviewFlow {
     ) -> Result<Self, String> {
         let mut flow = Self::parse(bytes, merge, head, paths)?;
         flow.box_reviews = BoxReview::for_flows(
-            &flow.graphs, &flow.titles, files, patches, paths, merge, head,
+            &flow.graphs,
+            &flow.titles,
+            files,
+            patches,
+            paths,
+            merge,
+            head,
         );
         Ok(flow)
     }
@@ -345,6 +364,7 @@ impl ReviewFlow {
         }
         let mut positions = vec![None; paths.len()];
         let mut titles = Vec::new();
+        let mut descriptions = Vec::new();
         let mut graphs = Vec::new();
         let mut step_nodes = Vec::new();
         let mut grid = Vec::new();
@@ -358,6 +378,7 @@ impl ReviewFlow {
                 return Err("Missing flow title or steps".into());
             }
             titles.push(flow.title);
+            descriptions.push(flow.description.filter(|text| !text.trim().is_empty()));
             if let Some(graph) = &mut flow.graph {
                 graph.validate(&flow.steps, paths)?;
                 graph.restore_summaries(&flow.steps);
@@ -405,6 +426,11 @@ impl ReviewFlow {
             return Err("No flows in export".into());
         }
         Ok(Self {
+            file_roles: bundle
+                .file_roles
+                .into_iter()
+                .map(|r| (r.path, r.why))
+                .collect(),
             author: bundle.author.map(|r| {
                 if r["source"] == "flowgen" {
                     return format!(
@@ -421,6 +447,7 @@ impl ReviewFlow {
             }),
             links,
             titles,
+            descriptions,
             graphs,
             box_reviews: Vec::new(),
             step_nodes,
@@ -435,6 +462,19 @@ impl ReviewFlow {
 }
 
 impl Canvas {
+    pub(crate) fn validate_review(
+        bytes: &[u8],
+        review: &crate::backend::Review,
+    ) -> Result<(), String> {
+        let paths = review
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.path.clone(), i))
+            .collect();
+        ReviewFlow::parse(bytes, &review.merge, &review.head, &paths).map(|_| ())
+    }
+
     /// Older installations stored exact box keys. Rebuild that comparison's
     /// catalog from its saved diagram and Git objects before opening a newer head.
     pub fn restore_earlier_box_approvals(
@@ -443,15 +483,25 @@ impl Canvas {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<(), String> {
         let current = super::Progress::open(&review.scope, &review.merge, &review.head)?;
-        let Some((merge, head)) = current.uncatalogued_comparison().map_err(|e| e.to_string())? else {
+        let Some((merge, head)) = current
+            .uncatalogued_comparison()
+            .map_err(|e| e.to_string())?
+        else {
             return Ok(());
         };
         let Some(bundle) = crate::backend::authored::cached_comparison(&merge, &head)? else {
             return Ok(());
         };
         let files = crate::backend::historical_patches(root, &merge, &head, cancel)?;
-        let paths = files.iter().enumerate().map(|(i, f)| (f.path.clone(), i)).collect();
-        let patches = files.iter().map(|f| super::patch_text(&f.patch)).collect::<Vec<_>>();
+        let paths = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.path.clone(), i))
+            .collect();
+        let patches = files
+            .iter()
+            .map(|f| super::patch_text(&f.patch))
+            .collect::<Vec<_>>();
         let flow = ReviewFlow::load(&bundle, &merge, &head, &paths, &files, &patches)?;
         super::Progress::open(&review.scope, &merge, &head)?
             .reconcile_boxes(&flow.box_reviews, &files)

@@ -12,6 +12,15 @@ The suite covers first-run shortcuts, dashboard, PR overview, diff map, two-axis
 
 For a second comparison on the native macOS Quartz backend, see the [macOS visual test](native/README.md).
 
+## Measure a live Review by flow
+
+The opt-in `app::live::review_by_flow` test uses the native review window, a dedicated review clone, GitHub and the configured Pi provider (real requests). Set `CODE_FLOW_BENCH_PR` to an authorized PR number, `CODE_FLOW_BENCH_OUTPUT` to a screenshot directory and `XDG_STATE_HOME` to a fresh benchmark directory for a cold run. Keep the Pi model and effort the same for comparisons. With a visible desktop and the app's normal launcher environment, run:
+
+```sh
+cargo test --release --locked --bin code-flow app::live::review_by_flow -- --exact --ignored --nocapture --test-threads=1
+```
+
+The clock starts at the **Review by flow** button, including checkout. The test opens a source statement and verifies that later publications keep the same canvas and selection. `DESKTOP_BENCH` reports first-diagram and completion times; the same log contains Pi’s usage counters. The `first` and `ready` PNGs are captures of the GTK window, not simulated diagrams.
 
 ## Map navigation and Viewed
 
