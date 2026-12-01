@@ -3,6 +3,7 @@ use super::review_flow::{Graph, ReviewFlow};
 use super::*;
 use crate::theme;
 
+mod evidence;
 mod navigation;
 mod routes;
 use navigation::{next_changed_box, BoxNavigation};
@@ -19,6 +20,9 @@ pub(super) struct BehaviorGraph {
     box_count: gtk::Label,
     pr_count: gtk::Label,
     changed_boxes: gtk::Button,
+    evidence_jump: gtk::Button,
+    evidence_start: Cell<(f64, f64)>,
+    evidence_section: RefCell<Option<gtk::Box>>,
     progress_bar: gtk::ProgressBar,
     box_keys: Vec<(&'static str, gtk::Button)>,
     step_keys: Vec<(bool, gtk::Button)>,
@@ -145,6 +149,7 @@ impl BehaviorGraph {
         toolbar.pack_start(&files, false, false, 0);
         let totals = gtk::Box::new(V, 2);
         let box_count = label("", "behavior-box-count");
+        box_count.set_tooltip_text(Some("Approved behavior boxes in the selected flow. Each box can contain several source statements."));
         let progress_bar = gtk::ProgressBar::new();
         theme::style(&progress_bar, "behavior-progress");
         totals.pack_start(&box_count, false, false, 0);
@@ -215,7 +220,7 @@ impl BehaviorGraph {
             nav.pack_start(&button, false, false, 0);
             box_keys.push((dir, button));
         }
-        let step_position = label("Steps", "behavior-nav-label");
+        let step_position = label("Steps in box", "behavior-nav-label");
         step_position.set_margin_start(14);
         nav.pack_start(&step_position, false, false, 4);
         let mut step_keys = Vec::new();
@@ -228,6 +233,13 @@ impl BehaviorGraph {
             nav.pack_start(&button, false, false, 0);
             step_keys.push((forward, button));
         }
+        let evidence_jump = gtk::Button::new();
+        evidence_jump.set_no_show_all(true);
+        evidence_jump.set_tooltip_text(Some("Jump to changes without a diagram step"));
+        evidence_jump.connect_clicked(glib::clone!(@weak c => move |_| {
+            if let Some(g) = c.behavior() { c.pan_to(g.evidence_start.get()); }
+        }));
+        nav.pack_start(&evidence_jump, false, false, 4);
         c.widget.pack_start(&header, false, false, 0);
         c.widget.reorder_child(&header, 0);
         for child in header.children() {
@@ -273,6 +285,9 @@ impl BehaviorGraph {
             box_count,
             pr_count,
             changed_boxes,
+            evidence_jump,
+            evidence_start: Cell::default(),
+            evidence_section: RefCell::default(),
             progress_bar,
             box_keys,
             step_keys,
@@ -298,6 +313,7 @@ impl BehaviorGraph {
             self.inspector.close();
             self.cards.borrow_mut().clear();
             self.connectors.take();
+            self.evidence_section.take();
         }
     }
 
@@ -780,6 +796,7 @@ impl BehaviorGraph {
         }
         let scene = routes::arrange(graph, &mut cards, z);
         area.set_size_request(scene.width, scene.height);
+        self.evidence_section.take();
         let highlight = Rc::new(ConnectionHighlight::default());
         let mut ports = HashMap::new();
         for (n, card) in cards.iter().enumerate() {
@@ -869,7 +886,8 @@ impl BehaviorGraph {
                 card.rect.y.round() as i32,
             );
         }
-        board.set_size(scene.width as u32, scene.height as u32);
+        let (width, height) = self.draw_evidence(c, f, &board, scene.width, scene.height, &css);
+        board.set_size(width as u32, height as u32);
         board.show_all();
         self.cards.replace(cards);
         self.sync_progress(c);
@@ -887,8 +905,8 @@ impl BehaviorGraph {
         let cards = self.cards.borrow();
         let picked = target.and_then(|(n, a)| cards.get(n).map(|card| (a, card.rows.len())));
         let position = match picked {
-            Some((a, len)) if inspecting_step => format!("Step {} / {len}", a + 1),
-            _ => "Steps".to_owned(),
+            Some((a, len)) if inspecting_step => format!("Box step {} / {len}", a + 1),
+            _ => "Steps in box".to_owned(),
         };
         self.step_position.set_text(&position);
         for (dir, b) in &self.box_keys {
@@ -1195,7 +1213,26 @@ impl Canvas {
         self.updating_flows.set(false);
         self.changes.update(self, true);
         if keep_graph {
-            ui.refresh_header(self, self.flow.borrow().as_ref().unwrap());
+            let flow = self.flow.borrow();
+            let flow = flow.as_ref().unwrap();
+            ui.refresh_header(self, flow);
+            // New graphs can move shared hunks between flows. Refresh only
+            // the evidence section so the open step and pan position survive.
+            if let Some(area) = ui.connectors.borrow().as_ref() {
+                let board = self.board.borrow();
+                if let Some(previous) = ui.evidence_section.take() {
+                    board.remove(&previous);
+                }
+                let (width, height) = ui.draw_evidence(
+                    self,
+                    flow,
+                    &board,
+                    area.width_request(),
+                    area.height_request(),
+                    &scale_styles(self.zoom.get()),
+                );
+                board.set_size(width as u32, height as u32);
+            }
             ui.sync_progress(self);
             ui.inspector.update_file_role(self);
         } else if !in_folders {

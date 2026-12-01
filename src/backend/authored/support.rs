@@ -41,6 +41,47 @@ fn keys(data: &str) -> Option<BTreeMap<String, Value>> {
     Some(result)
 }
 
+/// Parse changed lines on each side as complete declarations. A mixed edit
+/// or a fragment of a declaration stays in the normal production audit.
+pub(super) fn reexport_module(path: &str, patch: &str) -> Option<String> {
+    use oxc_ast::ast::Statement;
+    let kind = oxc_span::SourceType::from_path(Path::new(path)).ok()?;
+    let mut module = None;
+    for h in crate::canvas::patch_hunks(patch) {
+        for prefix in ['+', '-'] {
+            let code = patch[h.bytes.clone()]
+                .lines()
+                .skip(1)
+                .filter_map(|l| l.strip_prefix(prefix))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if code.trim().is_empty() {
+                continue;
+            }
+            if !code.trim_start().starts_with("export ") {
+                return None;
+            }
+            let arena = oxc_allocator::Allocator::default();
+            let parsed = oxc_parser::Parser::new(&arena, &code, kind).parse();
+            if !parsed.errors.is_empty() || parsed.program.body.is_empty() {
+                return None;
+            }
+            for statement in &parsed.program.body {
+                let source = match statement {
+                    Statement::ExportNamedDeclaration(d) => d.source.as_ref()?.value.as_str(),
+                    Statement::ExportAllDeclaration(d) => d.source.value.as_str(),
+                    _ => return None,
+                };
+                if module.as_deref().is_some_and(|other| other != source) {
+                    return None;
+                }
+                module = Some(source.to_owned());
+            }
+        }
+    }
+    module
+}
+
 pub(super) fn links(repo: &Clone<'_>, review: &Review) -> Result<Vec<Link>> {
     let paths: HashMap<_, _> = review
         .files
@@ -72,33 +113,11 @@ pub(super) fn links(repo: &Clone<'_>, review: &Review) -> Result<Vec<Link>> {
         }
         // A pure, single-module barrel edit. Mixed changes or multiple plausible
         // targets need judgment and stay in the file-explanation request.
-        let changes: Vec<_> = f
-            .patch
-            .lines()
-            .filter(|l| !l.starts_with("+++") && !l.starts_with("---"))
-            .filter_map(|l| l.strip_prefix(['+', '-']))
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect();
-        if !changes.is_empty()
-            && changes
-                .iter()
-                .all(|l| l.starts_with("export ") && l.contains(" from "))
-        {
-            let names: Option<BTreeSet<_>> = changes
-                .iter()
-                .map(|l| {
-                    let spec = l
-                        .rsplit_once(" from ")?
-                        .1
-                        .trim_end_matches(';')
-                        .trim_matches(['\'', '"']);
-                    spec.strip_prefix("./")
-                        .filter(|s| !s.contains('/') && !s.is_empty())
-                })
-                .collect();
-            if let Some(names) = names.filter(|s| s.len() == 1) {
-                let name = *names.first().unwrap();
+        if let Some(module) = reexport_module(&f.path, &f.patch) {
+            if let Some(name) = module
+                .strip_prefix("./")
+                .filter(|p| p.split('/').all(|c| !c.is_empty() && c != "." && c != ".."))
+            {
                 let prefix = f
                     .path
                     .rsplit_once('/')
@@ -177,6 +196,22 @@ pub(super) fn links(repo: &Clone<'_>, review: &Review) -> Result<Vec<Link>> {
     }
     links.retain(|l| counts[&l.file] == 1 && !children.contains(&l.owner));
     Ok(links)
+}
+
+#[cfg(test)]
+#[test]
+fn recognizes_multiline_reexports_without_treating_mixed_code_as_support() {
+    let patch = "@@ -8,0 +9,4 @@\n+export {\n+    hasDiscount,\n+    projectDiscount,\n+} from './document/discount'\n";
+    assert_eq!(
+        reexport_module("utils/index.ts", patch).as_deref(),
+        Some("./document/discount")
+    );
+    assert!(reexport_module("utils/index.ts", &format!("{patch}+recalculate()\n")).is_none());
+    assert!(reexport_module(
+        "utils/index.ts",
+        &format!("{patch}+export * from './other'\n")
+    )
+    .is_none());
 }
 
 #[cfg(test)]

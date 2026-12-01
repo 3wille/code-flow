@@ -17,15 +17,28 @@ for raw in sys.stdin:
         send("response", id=request["id"], command="get_state", success=True,
              data=dict(model=dict(provider="fixture", id="review"), thinkingLevel="low"))
     elif request["type"] == "prompt":
-        if request["message"].endswith("Plan the review flows for this comparison."):
+        if request["message"].endswith("Plan the review flows for this comparison.") or (
+            "\n\nQuestion:\nReview the draft independently" in request["message"]
+        ):
             snapshot = json.loads(request["message"].split("\n", 1)[1].split("\n\nQuestion:", 1)[0])
             # This suite exercises imported/full-author graphs (including RPC
             # handoffs) and legacy layouts. Use the non-TS fallback for it.
             focus = next(f["id"] for f in snapshot["changed_files"] if f["path"] == "README.md")
+            plan = {"titles": ["Publish a document"],
+                    "descriptions": ["Review a prepared document before confirming publication."],
+                    "focus": [[focus]]}
+            if "draft_plan" in snapshot:
+                plan["runtime_exceptions"] = []
+                for file_id in snapshot["changed_production_file_ids"]:
+                    file = snapshot["changed_files"][file_id]
+                    evidence = next(line[1:].strip() for line in file["excerpt"].splitlines()
+                                    if line.startswith(("+", "-")) and any(c.isalnum() for c in line[1:]))
+                    plan["runtime_exceptions"].append(
+                        dict(id=file_id, flow=None, evidence=evidence,
+                             why=f"Review the changed {Path(file['path']).name} source in the authored trace."))
             send("response", command="prompt", success=True)
             send("message_update", assistantMessageEvent=dict(
-                type="text_delta", delta=json.dumps({"titles": ["Publish a document"],
-                    "descriptions": ["Review a prepared document before confirming publication."], "focus": [[focus]]})))
+                type="text_delta", delta=json.dumps(plan)))
             send("message_end", message=dict(role="assistant", model="fixture-author", provider="fixture"))
             send("agent_settled")
             continue

@@ -254,8 +254,14 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub(super) fn new(c: &Canvas, board: gtk::Layout, z: f64) -> Self {
+    pub(super) fn new(c: &Rc<Canvas>, board: gtk::Layout, z: f64) -> Self {
         let flow = c.flow.borrow();
+        // The graphless view starts with its complete assigned changes. The
+        // existing file map and its navigation remain beside them.
+        let (evidence_width, evidence_height) = flow
+            .as_ref()
+            .map(|flow| c.place_graphless_changes(flow, &board, z))
+            .unwrap_or_default();
         let mut order: Vec<_> = c
             .files
             .iter()
@@ -296,12 +302,12 @@ impl Layout {
             flow_cells: Vec::new(),
             flow_column_offset: 0,
             column: None,
-            column_x: 40.0 * z,
+            column_x: evidence_width + 40.0 * z,
             right: 0.0,
             y: 0.0,
             logical_y: 0,
             slots: Vec::new(),
-            bottom: 800.0 * z,
+            bottom: evidence_height.max(800.0 * z),
             folders: HashMap::new(),
         }
     }
@@ -466,7 +472,7 @@ impl Canvas {
         }
         self.invalidate_camera_restore();
     }
-    fn start_render(&self) -> Layout {
+    fn start_render(self: &Rc<Self>) -> Layout {
         self.cancel_render();
         self.focused.set(None);
         self.cards.borrow_mut().clear();

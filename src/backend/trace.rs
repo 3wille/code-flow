@@ -105,6 +105,7 @@ struct Scope {
 
 #[derive(Default)]
 pub(super) struct Index {
+    pub changed_scripts: BTreeSet<usize>,
     scopes: Vec<Scope>,
 }
 
@@ -113,7 +114,7 @@ impl Index {
         let mut index = Self::default();
         for (side, oid) in [("head", &review.head), ("base", &review.merge)] {
             let mut edits = BTreeMap::new();
-            for file in &review.files {
+            for (file_id, file) in review.files.iter().enumerate() {
                 let path = if side == "base" {
                     &file.old_path
                 } else {
@@ -124,6 +125,7 @@ impl Index {
                         .edited_lines(side == "base")
                         .collect();
                     if !lines.is_empty() {
+                        index.changed_scripts.insert(file_id);
                         edits.insert(path.clone(), (file.path.clone(), lines));
                     }
                 }
@@ -384,7 +386,14 @@ impl Index {
             })
             .collect();
         ranked.sort_unstable();
-        let scopes: Vec<_> = ranked.iter().take(24).map(|(_, i)| *i).collect();
+        // Reserve a representative for each changed focus file before giving
+        // a second slot to a file with many changed helpers. Preserve the
+        // head/base and call-context ranking within each tier.
+        let mut represented = HashSet::new();
+        let (first, rest): (Vec<_>, Vec<_>) = ranked.into_iter().map(|(_, i)| i).partition(|i| {
+            changed.contains(i) && represented.insert(self.scopes[*i].file.as_str())
+        });
+        let scopes: Vec<_> = first.into_iter().chain(rest).take(24).collect();
         let mut rows = Vec::new();
         let mut calls = BTreeSet::new();
         let mut functions = Vec::new();
@@ -410,11 +419,10 @@ impl Index {
             });
             candidates.truncate(10);
             candidates.sort_by_key(|r| r.line);
-            let statements: Vec<_> = candidates.into_iter().map(|r| {
-                let id = rows.len();
-                rows.push((i, r));
-                json!({"id":id,"kind":r.kind,"changed":r.changed,"code":r.excerpt,"calls":r.target.and_then(|t| scopes.iter().position(|i| *i == t))})
+            let statements: Vec<_> = candidates.iter().enumerate().map(|(row, r)| {
+                json!({"row":row,"kind":r.kind,"changed":r.changed,"code":r.excerpt,"calls":r.target.and_then(|t| scopes.iter().position(|i| *i == t))})
             }).collect();
+            rows.push(candidates);
             functions.push(json!({"function":number,"file":scope.file,"side":scope.side,"name":scope.name,"statements":statements}));
         }
         Some(Packet {
@@ -430,7 +438,7 @@ impl Index {
 pub(super) struct Packet<'a> {
     index: &'a Index,
     scopes: Vec<usize>,
-    rows: Vec<(usize, &'a Row)>,
+    rows: Vec<Vec<&'a Row>>,
     pub functions: Vec<Value>,
     pub calls: BTreeSet<(usize, usize)>,
 }
@@ -441,13 +449,14 @@ struct Choice {
 }
 #[derive(Deserialize)]
 struct Explanation {
+    function: usize,
     title: String,
     summary: String,
     rows: Vec<Label>,
 }
 #[derive(Deserialize)]
 struct Label {
-    id: usize,
+    row: usize,
     show: String,
 }
 
@@ -508,52 +517,83 @@ impl Packet<'_> {
         let mut owners = HashMap::new();
         let mut steps = vec![];
         let mut assigned = HashSet::new();
-        let mut changed = false;
+        let mut changed_files = HashSet::new();
         let mut selected = vec![];
         for (i, b) in choice.boxes.into_iter().enumerate() {
-            if b.title.trim().is_empty()
-                || b.summary.trim().is_empty()
-                || !(1..=3).contains(&b.rows.len())
-            {
-                return Err("Each box needs a title, summary and one to three statements.".into());
+            if b.title.trim().is_empty() || b.summary.trim().is_empty() || b.rows.is_empty() {
+                return Err("Each box needs a title, summary and at least one source row.".into());
             }
-            let mut scope_id = None;
-            let mut anchors = vec![];
-            let mut ids = vec![];
-            for label in b.rows {
-                let &(s, row) = self
-                    .rows
-                    .get(label.id)
-                    .ok_or_else(|| format!("Unknown statement ID {}.", label.id))?;
-                if scope_id.replace(s).is_some_and(|old| old != s)
-                    || label.show.trim().is_empty()
-                    || ids.contains(&label.id)
-                {
-                    return Err("Use distinct statements from a single function per box, each with a label.".into());
-                }
-                let scope = &self.index.scopes[s];
-                changed |= row.changed && files.contains(scope.file.as_str());
-                anchors.push(json!({"kind":row.kind,"show":label.show,"line":row.line,"source":row.source,"side":scope.side}));
-                ids.push(label.id);
-            }
-            let s = scope_id.unwrap();
-            if owners.insert(s, i).is_some() {
-                return Err("Select each function only once.".into());
-            }
+            let &s = self
+                .scopes
+                .get(b.function)
+                .ok_or_else(|| format!("Unknown function {} in box '{}'.", b.function, b.title))?;
             let scope = &self.index.scopes[s];
+            if let Some(previous) = owners.insert(s, i) {
+                return Err(format!(
+                    "Box '{}' repeats function {} ({}) from box {}. Combine its rows into one box.",
+                    b.title,
+                    b.function,
+                    scope.name,
+                    previous + 1
+                ));
+            }
+            let candidates = &self.rows[b.function];
+            let mut anchors = vec![];
+            let mut chosen: Vec<&Row> = vec![];
+            for label in b.rows {
+                let &row = candidates.get(label.row).ok_or_else(|| {
+                    format!(
+                    "Function {} ({}) has row numbers 0 through {}. Replace row {} in box '{}'.",
+                    b.function, scope.name, candidates.len() - 1, label.row, b.title
+                )
+                })?;
+                if chosen.iter().any(|&r| std::ptr::eq(r, row)) {
+                    return Err(format!(
+                        "Box '{}' repeats row {}. Keep the row only once.",
+                        b.title, label.row
+                    ));
+                }
+                if label.show.trim().is_empty() {
+                    return Err(format!(
+                        "Give row {} in box '{}' a nonempty show label.",
+                        label.row, b.title
+                    ));
+                }
+                if row.changed {
+                    changed_files.insert(scope.file.as_str());
+                }
+                anchors.push(json!({"kind":row.kind,"show":label.show,"line":row.line,"source":row.source,"side":scope.side}));
+                chosen.push(row);
+            }
             let id = format!("box{}", i + 1);
             if files.contains(scope.file.as_str()) && assigned.insert(&scope.file) {
                 steps.push(json!({"node":id,"purpose":b.summary,"files":[scope.file]}));
             }
             nodes.push(json!({"id":id,"title":b.title,"summary":b.summary,"layer":if scope.side == "base" {"Base revision"} else {""},"file":scope.file,"anchors":anchors}));
-            selected.push((s, ids));
+            selected.push((s, chosen));
         }
-        if !changed {
-            return Err("Anchor at least one box to a changed statement in this flow.".into());
+        // A connected pair elsewhere in the flow cannot stand in for the
+        // changed execution path the planner identified in another file.
+        let mut missing = BTreeMap::<&str, String>::new();
+        for (function, candidates) in self.rows.iter().enumerate() {
+            let path = self.index.scopes[self.scopes[function]].file.as_str();
+            if files.contains(path) && !changed_files.contains(path) {
+                if let Some(row) = candidates.iter().position(|r| r.changed) {
+                    missing
+                        .entry(path)
+                        .or_insert_with(|| format!("{path} (e.g. function {function}, row {row})"));
+                }
+            }
+        }
+        if !missing.is_empty() {
+            let hints = missing.into_values().collect::<Vec<_>>().join(", ");
+            return Err(format!(
+                "Select a changed statement from each missing runtime focus file: {hints}."
+            ));
         }
         let mut edges = vec![];
         let mut children = vec![Vec::new(); nodes.len()];
-        for (i, (scope, ids)) in selected.iter().enumerate() {
+        for (i, (scope, rows)) in selected.iter().enumerate() {
             let mut linked = HashSet::new();
             for r in &self.index.scopes[*scope].rows {
                 let Some(j) = r.target.and_then(|t| owners.get(&t)).copied() else {
@@ -566,16 +606,12 @@ impl Packet<'_> {
                 // guard and outcome instead. Never connect two selected files
                 // by adjacency, and never cross the base/head boundary.
                 let anchors = nodes[i]["anchors"].as_array_mut().unwrap();
-                let a = ids.iter().position(|&id| std::ptr::eq(self.rows[id].1,r)).unwrap_or_else(|| {
+                let a = rows.iter().position(|&row| std::ptr::eq(row,r)).unwrap_or_else(|| {
                     anchors.push(json!({"kind":"call","show":r.excerpt,"line":r.line,"source":r.source,"side":self.index.scopes[*scope].side}));
                     anchors.len()-1
                 });
                 edges.push(json!({"from":nodes[i]["id"],"to":nodes[j]["id"],"kind":"call","label":nodes[j]["title"],"fromAnchor":a}));
-                if let Some(ret) = selected[j]
-                    .1
-                    .iter()
-                    .position(|&id| self.rows[id].1.kind == "return")
-                {
+                if let Some(ret) = selected[j].1.iter().position(|row| row.kind == "return") {
                     edges.push(json!({"from":nodes[j]["id"],"to":nodes[i]["id"],"kind":"return","label":nodes[j]["anchors"][ret]["show"],"fromAnchor":ret}));
                 }
                 children[i].push(j);
@@ -624,6 +660,78 @@ impl Packet<'_> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn trace_requires_changed_evidence_in_each_available_runtime_focus_file() {
+        let scope = |file: &str, name: String| Scope {
+            file: file.into(),
+            side: "head",
+            name,
+            rows: vec![Row {
+                line: 1,
+                source: "return result".into(),
+                excerpt: "return result".into(),
+                kind: "return",
+                changed: true,
+                target: None,
+            }],
+        };
+        // One large file must not crowd the second entry point out of the packet.
+        let mut scopes: Vec<_> = (0..30)
+            .map(|i| scope("large.ts", format!("helper{i}")))
+            .collect();
+        let mut transmit = scope("invoice.ts", "transmit".into());
+        for line in 2..=4 {
+            transmit.rows.push(Row {
+                line,
+                ..transmit.rows[0].clone()
+            });
+        }
+        scopes.push(transmit);
+        let index = Index {
+            scopes,
+            ..Index::default()
+        };
+        let files = HashSet::from(["large.ts", "invoice.ts", "translations.json"]);
+        let packet = index.packet(&files).unwrap();
+        let box_for = |function: usize, row: usize| json!({"function":function,"title":"Act","summary":"Return a result.","rows":[{"row":row,"show":"Return result"}]});
+        let id_for = |file: &str| {
+            packet
+                .functions
+                .iter()
+                .position(|f| f["file"] == file)
+                .unwrap()
+        };
+        let first = id_for("large.ts");
+        let second = id_for("invoice.ts");
+        let draft =
+            |boxes: Value| packet.diagram(json!({"boxes":boxes}), "Journey", "Result", &files);
+        let missing = draft(json!([box_for(first, 0)])).unwrap_err();
+        assert!(
+            missing.contains("invoice.ts")
+                && missing.contains(&format!("function {second}, row 0"))
+        );
+        assert!(!missing.contains("translations.json"));
+        // Rows are local to the explicit function. A cross-function index
+        // cannot spill into statements from the next function.
+        let error = draft(json!([box_for(first, 1)])).unwrap_err();
+        assert!(error.contains("row numbers 0 through 0") && error.contains("helper0"));
+        let error = draft(json!([box_for(second, 0), box_for(second, 0)])).unwrap_err();
+        assert!(error.contains("transmit") && error.contains("from box 1"));
+        let mut complete = box_for(second, 0);
+        complete["rows"] = json!((0..4)
+            .map(|row| json!({"row":row,"show":format!("Action {row}")}))
+            .collect::<Vec<_>>());
+        let group = draft(json!([box_for(first, 0), complete])).unwrap();
+        assert_eq!(
+            group["graph"]["nodes"][1]["anchors"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        assert!(group["graph"]["edges"].as_array().unwrap().is_empty());
+    }
 
     #[test]
     fn places_callers_above_callees_without_breaking_cycles_or_shared_calls() {
@@ -716,19 +824,21 @@ mod tests {
         let files = HashSet::from(["worker.ts"]);
         let packet = index.packet(&files).unwrap();
         let statement = |name: &str| {
-            packet
-                .rows
+            let function = packet
+                .functions
                 .iter()
-                .position(|(s, r)| {
-                    let f = &index.scopes[*s];
-                    f.side == "head" && f.name == name && (r.target.is_some() || r.kind == "return")
-                })
-                .unwrap()
+                .position(|f| f["name"] == name && f["side"] == "head")
+                .unwrap();
+            let row = packet.rows[function]
+                .iter()
+                .position(|r| r.target.is_some() || r.kind == "return")
+                .unwrap();
+            (function, row)
         };
-        let boxes = |a, b| {
+        let boxes = |a: (usize, usize), b: (usize, usize)| {
             json!({"boxes":[
-                {"title":"Submit","summary":"Submit the operation.","rows":[{"id":a,"show":"Save it"}]},
-                {"title":"Save","summary":"Return the changed result.","rows":[{"id":b,"show":"Return after"}]}
+                {"function":a.0,"title":"Submit","summary":"Submit the operation.","rows":[{"row":a.1,"show":"Save it"}]},
+                {"function":b.0,"title":"Save","summary":"Return the changed result.","rows":[{"row":b.1,"show":"Return after"}]}
             ]})
         };
         let (a, b) = (statement("submit"), statement("save"));
@@ -748,7 +858,7 @@ mod tests {
             .iter()
             .any(|f| f["name"] == "shadow" || f["name"] == "refOnly"));
         assert!(packet
-            .diagram(boxes(a, usize::MAX), "Bad", "Bad", &files)
+            .diagram(boxes(a, (b.0, usize::MAX)), "Bad", "Bad", &files)
             .is_err());
         let removed = index.packet(&HashSet::from(["old.ts"])).unwrap();
         assert!(removed

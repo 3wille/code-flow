@@ -1,6 +1,6 @@
 //! Keep the pinned Git changes available independently of diagram generation.
 use super::{model::hunk_lines, review_flow::ReviewFlow, FilePatch, PatchText};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 mod locales;
@@ -80,10 +80,23 @@ pub(super) struct GroupChanges {
 
 pub(super) struct FileChanges {
     pub file: usize,
-    ranges: Vec<Range<usize>>,
+    pub ranges: Vec<Range<usize>>,
+    pub direct_lines: usize,
+    pub evidence: Vec<EvidenceHunk>,
+}
+
+/// Pin each on-map evidence item to the exact original bytes, including
+/// mixed replacement hunks whose old and new sides share a line number.
+pub(super) struct EvidenceHunk {
+    pub start: usize,
+    pub caption: String,
+    pub rows: Vec<Range<usize>>,
+    pub additions: usize,
+    pub deletions: usize,
 }
 
 impl FileChanges {
+    #[cfg(test)]
     pub fn text(&self, file: &FilePatch) -> String {
         self.ranges
             .iter()
@@ -93,18 +106,20 @@ impl FileChanges {
 }
 
 impl GroupChanges {
-    fn add(&mut self, file: usize, hunk: &Hunk) {
+    fn add(&mut self, file: usize, hunk: &Hunk) -> bool {
         if self.files.last().is_none_or(|last| last.file != file) {
             self.files.push(FileChanges {
                 file,
                 ranges: Vec::new(),
+                direct_lines: 0,
+                evidence: Vec::new(),
             });
         }
         let ranges = &mut self.files.last_mut().unwrap().ranges;
-        if ranges
+        let new_header = ranges
             .last()
-            .is_none_or(|last| last.start < hunk.header.start)
-        {
+            .is_none_or(|last| last.start < hunk.header.start);
+        if new_header {
             ranges.push(hunk.header.clone());
         }
         if !hunk.bytes.is_empty() {
@@ -112,6 +127,79 @@ impl GroupChanges {
             self.deletions += hunk.deletions;
             self.hunks += 1;
             ranges.push(hunk.bytes.clone());
+        }
+        new_header
+    }
+}
+
+impl FileChanges {
+    fn map_evidence(
+        &mut self,
+        hunk: &Hunk,
+        new_header: bool,
+        raw: &str,
+        anchors: &HashSet<(usize, bool, usize)>,
+    ) {
+        // A shared header can precede several hunks assigned to this group.
+        if new_header && !hunk.header.is_empty() {
+            let mut offset = hunk.header.start;
+            let rows = raw[hunk.header.clone()]
+                .split_inclusive('\n')
+                .filter_map(|line| {
+                    let range = offset..offset + line.len();
+                    offset = range.end;
+                    (!["diff --git ", "index ", "--- ", "+++ "]
+                        .iter()
+                        .any(|p| line.starts_with(p)))
+                    .then_some(range)
+                })
+                .collect::<Vec<_>>();
+            if !rows.is_empty() || hunk.bytes.is_empty() {
+                self.evidence.push(EvidenceHunk {
+                    start: hunk.header.start,
+                    caption: "File change".into(),
+                    rows,
+                    additions: 0,
+                    deletions: 0,
+                });
+            }
+        }
+        let mut lines = raw[hunk.bytes.clone()].split_inclusive('\n');
+        let Some(header) = lines.next() else { return };
+        let mut item = EvidenceHunk {
+            start: hunk.bytes.start,
+            caption: header.trim_end().into(),
+            rows: Vec::new(),
+            additions: 0,
+            deletions: 0,
+        };
+        let (mut old, mut new) = (hunk.old.start, hunk.new.start);
+        let mut offset = hunk.bytes.start + header.len();
+        for line in lines {
+            let range = offset..offset + line.len();
+            offset = range.end;
+            let base = match line.as_bytes()[0] {
+                b'-' => true,
+                b'+' => false,
+                b' ' => {
+                    old += 1;
+                    new += 1;
+                    continue;
+                }
+                _ => continue,
+            };
+            let number = if base { &mut old } else { &mut new };
+            if anchors.contains(&(self.file, base, *number)) {
+                self.direct_lines += 1;
+            } else {
+                item.rows.push(range);
+                item.additions += usize::from(!base);
+                item.deletions += usize::from(base);
+            }
+            *number += 1;
+        }
+        if !item.rows.is_empty() {
+            self.evidence.push(item);
         }
     }
 }
@@ -158,6 +246,7 @@ impl ChangeIndex {
             .map(|h| vec![BTreeSet::new(); h.len()])
             .collect();
         let mut references = vec![BTreeSet::new(); files.len()];
+        let mut direct = vec![HashSet::new(); flow.graphs.len()];
         for (group, graph) in flow.graphs.iter().enumerate() {
             let mut mark = |path: &str, base: bool, line: Option<usize>| {
                 let file = paths.get(path).copied().or_else(|| {
@@ -179,7 +268,14 @@ impl ChangeIndex {
             }
             for node in graph.iter().flat_map(|g| &g.nodes) {
                 for anchor in &node.anchors {
-                    mark(&node.file, anchor.side == "base", Some(anchor.line));
+                    let base = anchor.side == "base";
+                    if let Some(file) = paths.get(&node.file).copied().or_else(|| {
+                        base.then(|| files.iter().position(|f| f.old_path == node.file))
+                            .flatten()
+                    }) {
+                        direct[group].insert((file, base, anchor.line));
+                    }
+                    mark(&node.file, base, Some(anchor.line));
                     for related in &anchor.related {
                         mark(&related.file, related.side == "base", related.line);
                     }
@@ -225,7 +321,14 @@ impl ChangeIndex {
                 }
                 groups.extend(whole_file.iter().copied());
                 for &group in groups.iter() {
-                    index.groups[group].add(file, hunk);
+                    let changes = &mut index.groups[group];
+                    let new_header = changes.add(file, hunk);
+                    changes.files.last_mut().unwrap().map_evidence(
+                        hunk,
+                        new_header,
+                        &files[file].patch,
+                        &direct[group],
+                    );
                 }
             }
         }
@@ -238,6 +341,34 @@ mod tests {
     use super::*;
     use crate::canvas::patch_text;
     use serde_json::json;
+
+    #[test]
+    fn graphless_groups_draw_every_assigned_change_including_deletions() {
+        let files = vec![FilePatch {
+            path: "old.json".into(),
+            old_path: "old.json".into(),
+            status: "D".into(),
+            patch: "@@ -1,2 +0,0 @@\n-old title\n-old hint\n".into(),
+            file_commit: None,
+        }];
+        let paths = HashMap::from([("old.json".into(), 0)]);
+        let bundle = json!({"format":"flowgen-pr-review-v1","merge":"base","head":"tip","flows":[
+            {"title":"Unassigned changes","steps":[{"purpose":"Review removed labels","files":["old.json"]}]}
+        ]});
+        let flow = ReviewFlow::parse(&serde_json::to_vec(&bundle).unwrap(), "base", "tip", &paths)
+            .unwrap();
+        let patches = vec![patch_text(&files[0].patch)];
+        let index = ChangeIndex::group(&flow, &paths, &files, &patches, &HashMap::new());
+        let entry = &index.groups[0].files[0];
+        assert_eq!(entry.direct_lines, 0);
+        let rows: Vec<_> = entry
+            .evidence
+            .iter()
+            .flat_map(|h| &h.rows)
+            .map(|r| &files[0].patch[r.clone()])
+            .collect();
+        assert_eq!(rows, ["-old title\n", "-old hint\n"]);
+    }
 
     #[test]
     fn both_editor_behaviors_show_their_translations_and_the_union_keeps_every_edit() {
@@ -307,6 +438,41 @@ mod tests {
         assert_eq!(balance[1].text(&files[1]), files[1].patch); // includes the unanchored fallback
         assert_eq!(balance[2].text(&files[2]), files[2].patch); // whole-file reference
         assert_eq!(modal[2].text(&files[3]), files[3].patch); // metadata-only related change
+        let drawn_rows = |entry: &FileChanges| {
+            let raw = &files[entry.file].patch;
+            entry
+                .evidence
+                .iter()
+                .flat_map(|h| &h.rows)
+                .map(|r| &raw[r.clone()])
+                .collect::<String>()
+        };
+        assert_eq!(balance[1].direct_lines, 1);
+        assert_eq!(
+            drawn_rows(&balance[1]),
+            "-old()\n-oldFallback()\n+fallback()\n"
+        );
+        assert_eq!(modal[1].direct_lines, 1); // old path on the base side of a rename
+        assert_eq!(drawn_rows(&modal[1]), "+showModal()\n");
+        assert_eq!(
+            drawn_rows(&modal[0]),
+            "+\"ItalianDiscountPreviewModal.back\": \"Back\"\n"
+        );
+        assert_eq!(drawn_rows(&modal[2]), "old mode 100644\nnew mode 100755\n");
+        for group in &result.groups {
+            let mapped: usize = group
+                .files
+                .iter()
+                .map(|f| {
+                    f.direct_lines
+                        + f.evidence
+                            .iter()
+                            .map(|h| h.additions + h.deletions)
+                            .sum::<usize>()
+                })
+                .sum();
+            assert_eq!(mapped, group.additions + group.deletions);
+        }
         for all in &result.all.files {
             let input = &files[all.file].patch;
             assert_eq!(all.text(&files[all.file]), *input);

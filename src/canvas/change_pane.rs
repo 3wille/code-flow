@@ -13,6 +13,7 @@ pub(super) struct ChangePane {
     text: gtk::TextView,
     group: Cell<Option<usize>>,
     file_lines: RefCell<HashMap<usize, i32>>,
+    patch_lines: RefCell<HashMap<(usize, usize), i32>>,
 }
 
 impl ChangePane {
@@ -74,6 +75,7 @@ impl ChangePane {
             text,
             group: Cell::new(None),
             file_lines: RefCell::default(),
+            patch_lines: RefCell::default(),
         }
     }
 
@@ -93,15 +95,26 @@ impl ChangePane {
         let all = &flow.changes.all;
         self.summary
             .set_text(&format!("+{}  −{}", changes.additions, changes.deletions));
-        self.coverage.set_text(&format!(
-            "{} files · {} hunks in this flow\nAcross all views · {} PR files · {} hunks (+{} −{})",
+        let mut coverage = format!(
+            "{} files · {} hunks assigned to this flow",
             changes.files.len(),
-            changes.hunks,
+            changes.hunks
+        );
+        if flow.graphs[group].is_some() {
+            let direct: usize = changes.files.iter().map(|file| file.direct_lines).sum();
+            coverage.push_str(&format!(
+                "\nDiagram steps point to {direct} of {} changed lines",
+                changes.additions + changes.deletions
+            ));
+        }
+        coverage.push_str(&format!(
+            "\nPR total · {} files · {} hunks (+{} −{})",
             all.files.len(),
             all.hunks,
             all.additions,
             all.deletions
         ));
+        self.coverage.set_text(&coverage);
         let buffer = self.text.buffer().unwrap();
         let top = self.text.visible_rect().y();
         let (first, _) = self.text.line_at_y(top);
@@ -117,6 +130,8 @@ impl ChangePane {
             .flatten();
         widgets::clear(&self.files);
         file_lines.clear();
+        let mut patch_lines = self.patch_lines.borrow_mut();
+        patch_lines.clear();
         let mut content = String::new();
         let mut spans = Vec::new();
         let mut line = 0;
@@ -147,34 +162,37 @@ impl ChangePane {
                 }
             }
             let mut in_hunk = false;
-            for row in widgets::display_text(&entry.text(file)).lines() {
-                if row.starts_with("diff --git ") {
-                    in_hunk = false;
+            for range in &entry.ranges {
+                patch_lines.insert((entry.file, range.start), line);
+                for row in widgets::display_text(&file.patch[range.clone()]).lines() {
+                    if row.starts_with("diff --git ") {
+                        in_hunk = false;
+                    }
+                    in_hunk |= row.starts_with("@@ ");
+                    if !in_hunk
+                        && ["diff --git ", "index ", "--- ", "+++ "]
+                            .iter()
+                            .any(|p| row.starts_with(p))
+                    {
+                        continue;
+                    }
+                    let tag = match (in_hunk, row.as_bytes().first()) {
+                        (true, Some(b'+')) => "add",
+                        (true, Some(b'-')) => "del",
+                        _ => "context",
+                    };
+                    if let Some((_, _, end)) = spans
+                        .last_mut()
+                        .filter(|(t, _, end)| *t == tag && *end == line)
+                    {
+                        *end += 1;
+                    } else {
+                        spans.push((tag, line, line + 1));
+                    }
+                    content.push_str(row);
+                    content.push('\n');
+                    line += 1;
                 }
-                in_hunk |= row.starts_with("@@ ");
-                if !in_hunk
-                    && ["diff --git ", "index ", "--- ", "+++ "]
-                        .iter()
-                        .any(|p| row.starts_with(p))
-                {
-                    continue;
-                }
-                let tag = match (in_hunk, row.as_bytes().first()) {
-                    (true, Some(b'+')) => "add",
-                    (true, Some(b'-')) => "del",
-                    _ => "context",
-                };
-                if let Some((_, _, end)) = spans
-                    .last_mut()
-                    .filter(|(t, _, end)| *t == tag && *end == line)
-                {
-                    *end += 1;
-                } else {
-                    spans.push((tag, line, line + 1));
-                }
-                content.push_str(row);
-                content.push('\n');
-                line += 1;
             }
             content.push('\n');
             line += 1;
@@ -210,6 +228,12 @@ impl ChangePane {
             glib::clone!(@weak self.text as text => move |_| scroll_to(&text, line)),
         );
         self.files.insert(&button, -1);
+    }
+
+    pub fn reveal_patch(&self, file: usize, offset: usize) {
+        if let Some(&line) = self.patch_lines.borrow().get(&(file, offset)) {
+            scroll_to(&self.text, line);
+        }
     }
 
     pub fn reveal(&self, file: usize) {

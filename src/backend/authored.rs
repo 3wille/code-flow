@@ -7,8 +7,14 @@ mod pipeline;
 mod support;
 pub use pipeline::generate;
 pub(crate) use support::locale;
-pub const CACHE_FOLDER: &str = "authored-flows-v8";
-const PREVIOUS_CACHE: &str = "authored-flows-v7";
+pub const CACHE_FOLDER: &str = "authored-flows-v11";
+const PREVIOUS_CACHES: [&str; 5] = [
+    "authored-flows-v10",
+    "authored-flows-v9",
+    "authored-flows-v8",
+    "authored-flows-v7",
+    "authored-flows-v6",
+];
 
 fn resolve_authored(repo: &Clone<'_>, review: &Review, raw: &Value) -> Result<Vec<Value>> {
     let paths: Vec<_> = review.files.iter().map(|f| f.path.as_str()).collect();
@@ -157,6 +163,7 @@ fn file_roles(plan: &Value, files: usize, flows: usize) -> Result<Vec<FileRole>>
 fn apply_file_roles(
     groups: &mut Vec<Value>,
     slots: &[usize],
+    titles: &[String],
     paths: &[&str],
     roles: &[FileRole],
     classified: bool,
@@ -176,6 +183,7 @@ fn apply_file_roles(
         }
         steps.retain(|s| !s["files"].as_array().unwrap().is_empty());
     }
+    let mut waiting = vec![Vec::new(); titles.len()];
     let mut pending = Vec::new();
     let mut unassigned = Vec::new();
     for role in roles {
@@ -187,10 +195,15 @@ fn apply_file_roles(
         match role.flow {
             Some(slot) => match slots.iter().position(|&s| s == slot) {
                 Some(i) => groups[i]["steps"].as_array_mut().unwrap().push(entry),
-                None => pending.push(entry),
+                None => waiting[slot].push(entry),
             },
             None if classified => unassigned.push(entry),
             None => pending.push(entry),
+        }
+    }
+    for (title, steps) in titles.iter().zip(waiting) {
+        if !steps.is_empty() {
+            groups.push(json!({"title":format!("{title} · awaiting diagram"), "steps":steps}));
         }
     }
     for (title, steps) in [
@@ -210,15 +223,17 @@ fn planned_support_preserves_diagram_ownership_and_accounts_for_remaining_files(
     let plan = json!({"files":[
         {"id":0,"flow":null,"why":"Implements reopening"},
         {"id":1,"flow":0,"why":"Tests reopening"},
-        {"id":2,"flow":null,"why":"Role is unclear"}
+        {"id":2,"flow":null,"why":"Role is unclear"},
+        {"id":3,"flow":1,"why":"Shows the editor action"}
     ]});
     assert!(file_roles(&plan, 4, 1).is_err());
-    let roles = file_roles(&plan, 3, 1).unwrap();
+    let roles = file_roles(&plan, 4, 2).unwrap();
     let mut groups = vec![json!({"steps":[{"node":"Reopen","files":["implementation"]}]})];
     apply_file_roles(
         &mut groups,
         &[0],
-        &["implementation", "test", "unknown"],
+        &["Reopen".into(), "Preview".into()],
+        &["implementation", "test", "unknown", "editor"],
         &roles,
         true,
     )
@@ -228,7 +243,10 @@ fn planned_support_preserves_diagram_ownership_and_accounts_for_remaining_files(
         groups[0]["steps"][1],
         json!({"purpose":"Tests reopening","files":["test"]})
     );
-    assert_eq!(groups[1]["steps"][0]["files"], json!(["unknown"]));
+    assert_eq!(groups[1]["title"], "Preview · awaiting diagram");
+    assert_eq!(groups[1]["steps"][0]["files"], json!(["editor"]));
+    assert!(groups[1].get("graph").is_none());
+    assert_eq!(groups[2]["steps"][0]["files"], json!(["unknown"]));
 }
 
 pub enum Progress<'a> {
@@ -332,7 +350,7 @@ pub fn cached_comparison(merge: &str, head: &str) -> Result<Option<Vec<u8>>> {
     if !super::pinned_sources::valid_oid(merge) || !super::pinned_sources::valid_oid(head) {
         return Err("Invalid saved flow revision.".into());
     }
-    for version in [CACHE_FOLDER, PREVIOUS_CACHE, "authored-flows-v6"] {
+    for version in std::iter::once(CACHE_FOLDER).chain(PREVIOUS_CACHES) {
         if let Some(bytes) = cached_bundle(
             &state_dir()
                 .join(version)

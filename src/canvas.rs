@@ -456,20 +456,8 @@ impl Canvas {
         picker.connect_changed(glib::clone!(@weak canvas => move |picker| {
             if canvas.updating_flows.get() { return }
             if let Some(column) = picker.active() {
-                let was_graph = canvas.behavior().is_some();
                 canvas.graph_group.set(column as usize);
-                canvas.changes.update(&canvas, false);
-                let is_graph = canvas.behavior().is_some();
-                if was_graph || is_graph {
-                    canvas.change_graph();
-                    if is_graph { return; }
-                }
-                let target = canvas.flow.borrow().as_ref().and_then(|flow| {
-                    flow.positions.iter().enumerate()
-                        .filter(|(i, p)| p.0 == column as usize && (!canvas.spec.is_active() || !is_spec(&canvas.files[*i].path)))
-                        .min_by_key(|(_, p)| (flow.grid[p.0][p.1], p.2)).map(|(i, _)| i)
-                });
-                if let Some(i) = target { canvas.jump_to_file(&canvas.files[i].path); }
+                canvas.change_graph();
             }
         }));
         let merge = merge.to_owned();
