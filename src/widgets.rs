@@ -38,6 +38,36 @@ pub fn scroll(widget: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     scroll.add(widget);
     scroll
 }
+/// Common native text surface for source code and diffs.
+pub fn read_only_code() -> gtk::TextView {
+    let text = gtk::TextView::new();
+    text.set_editable(false);
+    text.set_monospace(true);
+    text
+}
+
+#[cfg(test)]
+pub fn capture_window(widget: &impl IsA<gtk::Widget>, path: &std::path::Path) {
+    use gdk::prelude::WindowExtManual;
+    let window = widget.window().expect("mapped window");
+    let pixels = window
+        .pixbuf(0, 0, window.width(), window.height())
+        .expect("window pixels");
+    // The Windows compositor can return a blank backing store after a paned
+    // child is mapped. Draw the allocated GTK tree when that happens.
+    let pixels = if pixels.read_pixel_bytes().as_ref().iter().all(|&byte| byte == 0) {
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, window.width(), window.height())
+            .expect("capture surface");
+        let context = cairo::Context::new(&surface).expect("capture context");
+        widget.draw(&context);
+        gdk::pixbuf_get_from_surface(&surface, 0, 0, window.width(), window.height())
+            .expect("rendered GTK tree")
+    } else {
+        pixels
+    };
+    pixels.savev(path, "png", &[]).expect("save window capture");
+}
+
 pub fn clear(container: &impl IsA<gtk::Container>) {
     for widget in container.children() {
         container.remove(&widget);

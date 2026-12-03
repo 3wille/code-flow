@@ -25,13 +25,12 @@ def until(description, check, timeout=4):
 def inspector_patch(window, needle):
     def locate():
         close = find(window, "push button", "Close detail")
-        if close:
-            pane = close.get_parent().get_parent()
-            body = find(pane, "text", "")
-            if body:
-                text = Atspi.Text.get_text(body, 0, -1)
-                if needle in text:
-                    return text
+        body = (find(close.get_parent().get_parent(), "text", "") if close else
+                find(window, "text", "Changes in this flow"))
+        if body:
+            text = Atspi.Text.get_text(body, 0, -1)
+            if needle in text:
+                return text
     return until("inspector did not show " + needle, locate)
 
 
@@ -292,7 +291,7 @@ def check_chat_during_authoring(command, env, home):
             gate.touch()
             click(*midpoint(control("push button", trigger)))
             until("Flowgen never started", author_started.exists, timeout=15)
-            send = control("push button", "Send")
+            send = control("push button", "Ask")
             panel = send.get_parent().get_parent()
             entry = next(child for child in children(panel) if child.get_role_name() == "text")
             until("Chat input disabled while Flowgen is reading the PR",
@@ -365,6 +364,11 @@ def check_behavior_graph(command):
             activate("Review by flow")
             box_count(int(reopened))
             if not reopened:
+                control("push button", "Show sidebar")
+                activate("Show sidebar")
+                control("push button", "Hide sidebar")
+                activate("Hide sidebar")
+                control("push button", "Show sidebar")
                 # This review has one diagram followed by a file-based group.
                 changes = control("text", "Changes in this flow")
                 assert '+export const confirmationLabel = "Publish";' in Atspi.Text.get_text(changes, 0, -1)
@@ -400,46 +404,32 @@ def check_behavior_graph(command):
                 return
 
             activate("Prepare the review model")
-            first = inspector_patch(window, "return prepareModel(document);")
-            assert "publishRpc(document)" not in first and "confirmationLabel" not in first
+            inspector_patch(window, "return prepareModel(document);")
             assert not find(window, "check box", "File viewed")
             checkbox_state("Approve box: Prepare review", True)
             checkbox_state("Approve box: Confirm publication", False)
             activate("Format the document name")
-            picker = control("combo box", "Source · model.ts")
-            click(*midpoint(picker))
-            xdo("key", "End", "Return")
             inspector_patch(window, "return prepareModel(document);")
             xdo("key","v")
             box_count(1)
             activate("Request publication")
             inspector_patch(window, "return publishRpc(document);")
+            detail = control("text", "Changes in this flow")
+            step = control("push button", "Request publication")
+            assert box(detail)[0] > box(step)[0], "Step code should open beside the diagram"
             xdo("key", "v")
             checkbox_state("Approve box: Confirm publication", True)
             box_count(2)
             control("label", f"0 / {file_count} files viewed")
             pixels(MAIN).save(destination / "approved-box.png")
-            full = control("toggle button", "Full file diff")
-            assert full.do_action(0)
+            assert not find(window, "push button", "Review selected code")
+            assert not find(window, "push button", "Review file changes")
             inspector_patch(window, "confirmationLabel")
-            assert not find(window, "check box", "File viewed")
-            xdo("key", "v")
-            box_count(2)
-            assert full.do_action(0)
-            activate("Review file changes")
-            extra = inspector_patch(window, 'confirmationLabel = "Publish"')
-            assert "return prepareModel(document);" not in extra
-            control("label", "4/6 changes approved")
-            xdo("key", "v")
-            box_count(2)
-            activate("Approve shown changes")
-            control("label", "6/6 changes approved · File viewed")
-            control("label", f"1 / {file_count} files viewed")
             activate("Back to folders")
-            control("label", f"✓ 1 / {len(PATHS)} viewed")
+            control("label", f"✓ 0 / {len(PATHS)} viewed")
             title = control("label", "M  Review.tsx")
             header = title.get_parent().get_parent()
-            assert find(header, "check box", "Viewed").get_state_set().contains(Atspi.StateType.CHECKED)
+            assert not find(header, "check box", "Viewed").get_state_set().contains(Atspi.StateType.CHECKED)
             activate("Review by flow")
             activate("Prepare the review model")
             inspector_patch(window, "return prepareModel(document);")
@@ -447,7 +437,6 @@ def check_behavior_graph(command):
             xdo("key", "v")
             box_count(1)
             control("label", f"0 / {file_count} files viewed")
-            activate("Close detail")
 
             def check_summaries():
                 for node in graph["nodes"]:
@@ -501,16 +490,8 @@ def check_behavior_graph(command):
             approve_context = find(window, "check box", "Approve snippet")
             assert not approve_context or not approve_context.get_state_set().contains(Atspi.StateType.SENSITIVE)
             activate("Return the published document")
-            snippet = inspector_patch(window, "published: true")
-            assert "latestSupportedRevision" not in snippet
-            full = control("toggle button", "Full file diff")
-            assert full.do_action(0)
+            inspector_patch(window, "published: true")
             inspector_patch(window, "latestSupportedRevision")
-            picker = control("combo box", "Source · publish.ts")
-            click(*midpoint(picker))
-            xdo("key", "End", "Return")
-            inspector_patch(window, 'it("publishes a document")')
-            activate("Close detail")
             control("push button", "Select box: Prepare review")
             assert not find(window, "check box", "Approve snippet")
             pixels(MAIN).save(destination / "authored-graph.png")

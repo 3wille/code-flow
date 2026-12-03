@@ -813,6 +813,7 @@ mod tests {
         fs::remove_file(tmp.path().join("old.ts")).unwrap();
         let head = commit();
         let review = Review {
+            base: merge.clone(),
             files: super::super::comparison_patches(&merge, &head, |a| repo.git(a), |_, _, _| {})
                 .unwrap(),
             merge,

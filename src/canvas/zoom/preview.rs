@@ -120,7 +120,7 @@ impl Canvas {
             if event.event_type() == gdk::EventType::ButtonPress {
                 if control.is::<gtk::CheckButton>() {
                     self.after_zoom(move |c| {
-                        let mark = !c.viewed.borrow().contains(&file);
+                        let mark = !c.review.viewed.borrow().contains(&file);
                         c.set_viewed(file, mark);
                     });
                 } else {

@@ -87,7 +87,7 @@ When Flowgen identifies the statement behind a connection, its destination appea
 
 Press **V** to approve the selected box. Its header shows the checkmark and the flow toolbar counts approved boxes. Press **V** again to undo. A box credits the changed lines represented by its steps in its source file. Overlapping lines count once toward the file. Linked tests, translations and other evidence can be opened and reviewed separately.
 
-Choose **Review file changes** to read the remaining edits in a file. **Approve shown changes** covers the displayed excerpt, and **Next unreviewed** finds the next one. **Changed files** also opens files without a step in the diagram. A file reaches **Viewed** when all its changes are covered. Progress is saved locally. Earlier file and snippet approvals carry forward, and boxes get a checkmark when you explicitly approve them.
+Read remaining edits in **Other changes** and approve them on their file blocks. The right pane shows all changes in the flow and highlights the selected diagram step or excerpt. A file reaches **Viewed** when all its changes are covered. Progress is saved locally. Earlier approvals carry forward, and boxes get a checkmark when you explicitly approve them.
 
 After a push, **Refresh** keeps box approvals where Code Flow can match the reviewed operation, its source and its outgoing connections. **Review 2 changed boxes**, for example, takes you to the first pending box across all flows. **Since your review** shows the source edits since you last approved that box when both versions are available. Press **V** to approve it and the queue count drops. An approved caller can show **Called box changed**. Click it to inspect the callee. New boxes and uncertain matches stay open. For source where Code Flow cannot identify a declaration, it compares the whole file.
 
@@ -123,6 +123,8 @@ To teach Flowgen a stable business flow once, commit `.flowgen/review-rules.json
 Flowgen also reads committed `*.flow.json` under `flows/`, `.flowgen/`, and `.cursor/skills/flowgen/output/` at the reviewed head. It matches step files and optional `review.files` and uses the step's review purpose, displayed anchor text, or symbol. Local untracked diagram outputs are excluded so two reviewers see the same comparison.
 
 ## Ask Pi and local state
+
+To turn a review note into a code change on your own open PR, select a step, file, or text in the changes pane. Type the request in Chat and press Enter or choose **Prepare edit**. Use **Revise in chat** for a follow-up, or choose **Push to PR** after checking the single-file diff. This editing conversation is separate from diagram generation and from the read-only **Ask** action. Code Flow checks that the PR still points to the reviewed commit before pushing and refreshes the map afterward. It uses your existing Pi settings, Git identity, and GitHub credentials. Test commands are not run by this action.
 
 Each PR has a separate chat. Once Code Flow has checked out the reviewed commit, you can ask about the PR while Flowgen builds its diagram. After the map opens, selecting a file or diff rows attaches that context to your next question. Each message records the reviewed commit. The panel displays the configured model and effort, then the model that answered. Read-only tool access includes `read`, `grep`, `find` and `ls`. Pi reads the local checkout under your account’s filesystem permissions.
 

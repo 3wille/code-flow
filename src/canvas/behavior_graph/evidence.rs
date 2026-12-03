@@ -2,6 +2,8 @@
 use super::*;
 use crate::widgets::display_text;
 
+use super::evidence_review::{BlockSelection, EvidenceApproval, EvidenceShortcut};
+
 impl BehaviorGraph {
     pub(super) fn draw_evidence(
         &self,
@@ -15,13 +17,9 @@ impl BehaviorGraph {
         let z = c.zoom.get();
         let x = graph_width + (16. * z).round() as i32;
         let section = place_evidence(c, flow, board, x, z, css);
-        self.evidence_jump.set_visible(section.is_some());
-        let Some((section, count, right, bottom)) = section else {
+        let Some((section, right, bottom)) = section else {
             return (graph_width, graph_height);
         };
-        self.evidence_start.set((f64::from(graph_width), 0.));
-        self.evidence_jump
-            .set_label(&format!("Other changes · {count} files"));
         self.evidence_section.replace(Some(section));
         (right, graph_height.max(bottom))
     }
@@ -42,7 +40,7 @@ impl Canvas {
             z,
             &scale_styles(z),
         )
-        .map(|(_, _, right, bottom)| (f64::from(right), f64::from(bottom)))
+        .map(|(_, right, bottom)| (f64::from(right), f64::from(bottom)))
         .unwrap_or_default()
     }
 }
@@ -54,7 +52,7 @@ fn place_evidence(
     x: i32,
     z: f64,
     css: &gtk::CssProvider,
-) -> Option<(gtk::Box, usize, i32, i32)> {
+) -> Option<(gtk::Box, i32, i32)> {
     let group = c.graph_group.get();
     let changes = &flow.changes.groups[group];
     let files: Vec<_> = changes
@@ -76,12 +74,18 @@ fn place_evidence(
     };
     let header = label(heading, "behavior-title");
     style(&header, css);
-    section.pack_start(&header, false, false, 0);
+    let toolbar = gtk::Box::new(H, px(8.));
+    toolbar.pack_start(&header, false, false, 0);
+    let approve_selected = crate::widgets::button("Approve selected (0)");
+    approve_selected.set_sensitive(false);
+    approve_selected.set_tooltip_text(Some("Approve the selected blocks (V)"));
+    toolbar.pack_start(&approve_selected, false, false, 0);
+    section.pack_start(&toolbar, false, false, 0);
     let direct: usize = changes.files.iter().map(|f| f.direct_lines).sum();
     let total = changes.additions + changes.deletions;
     let count = label(
         &format!(
-            "{} changed lines shown here · {direct} at diagram steps",
+            "{} changed lines shown here · {direct} covered by flow cards",
             total - direct
         ),
         "behavior-path",
@@ -94,6 +98,34 @@ fn place_evidence(
     section.pack_start(&grid, false, false, 0);
     let columns = files.len().min(2);
     let card_width = px(384.);
+    let review_rows: Vec<(usize, Rc<[usize]>)> = files
+        .iter()
+        .map(|entry| {
+            (
+                entry.file,
+                entry.evidence_review_rows(&c.patches[entry.file]).into(),
+            )
+        })
+        .collect();
+    let selection = Rc::new(RefCell::new(BlockSelection::default()));
+    let selections = Rc::new(RefCell::new(Vec::<glib::WeakRef<gtk::ToggleButton>>::new()));
+    let updating_selection = Rc::new(Cell::new(false));
+    c.evidence_shortcut.replace(Some(EvidenceShortcut {
+        action: approve_selected.downgrade(),
+        selection: selection.clone(),
+        controls: selections.clone(),
+        updating: updating_selection.clone(),
+    }));
+    approve_selected.connect_clicked(
+        glib::clone!(@weak c, @strong selection, @strong review_rows => move |_| {
+            let selected = selection.borrow();
+            for (index, (file, rows)) in review_rows.iter().enumerate() {
+                if selected.selected.contains(&index) {
+                    c.set_review_rows(*file, rows, true);
+                }
+            }
+        }),
+    );
     for (i, entry) in files.into_iter().enumerate() {
         let file = &c.files[entry.file];
         let card = gtk::Box::new(V, px(4.));
@@ -105,7 +137,73 @@ fn place_evidence(
         name.set_ellipsize(pango::EllipsizeMode::Middle);
         name.set_max_width_chars(1);
         name.set_tooltip_text(Some(&display_text(&file.path)));
-        card.pack_start(&name, false, false, 0);
+        let file_header = gtk::Box::new(H, px(4.));
+        let select = super::super::review_widgets::selection_dot(&format!(
+            "Select changes in {}",
+            file.path
+        ));
+        let (file_index, rows) = &review_rows[i];
+        select.set_sensitive(!rows.is_empty());
+        selections.borrow_mut().push(select.downgrade());
+        select.connect_clicked(glib::clone!(@weak c, @strong selection, @strong selections, @strong updating_selection, @weak approve_selected => move |_| {
+            if updating_selection.get() {
+                return;
+            }
+            let modifiers = gtk::current_event_state().unwrap_or_else(gdk::ModifierType::empty);
+            let mut selected = selection.borrow_mut();
+            selected.select(i, modifiers.contains(gdk::ModifierType::SHIFT_MASK),
+                modifiers.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK | gdk::ModifierType::SUPER_MASK));
+            updating_selection.set(true);
+            for (index, control) in selections.borrow().iter().enumerate() {
+                if let Some(control) = control.upgrade() {
+                    let active = control.is_sensitive() && selected.selected.contains(&index);
+                    if !control.is_sensitive() {
+                        selected.selected.remove(&index);
+                    }
+                    control.set_active(active);
+                }
+            }
+            updating_selection.set(false);
+            let count = selected.selected.len();
+            approve_selected.set_label(&format!("Approve selected ({count})"));
+            approve_selected.set_sensitive(count > 0);
+            if count > 0 {
+                c.clear_evidence_focus();
+                if let Some(graph) = c.behavior() {
+                    graph.focus_evidence(&c);
+                }
+            }
+        }));
+        file_header.pack_start(&select, false, false, 0);
+        file_header.pack_start(&name, true, true, 0);
+        if !rows.is_empty() {
+            let approve = super::super::review_widgets::approval(
+                &format!("Approve changes in {}", file.path),
+                "Approve the changes shown in this block",
+            );
+            if let Some(child) = approve.child() {
+                style(&child, css);
+            }
+            let file = *file_index;
+            let rows = rows.clone();
+            c.evidence_approvals.borrow_mut().push(EvidenceApproval {
+                file,
+                rows: rows.clone(),
+                button: approve.downgrade(),
+                card: card.downgrade(),
+            });
+            approve.connect_toggled(glib::clone!(@weak c => move |button| {
+                let approved = rows.iter().all(|row| c.review.approved.borrow()[file].contains(row));
+                if button.is_active() && !approved {
+                    c.focus_evidence_file(file);
+                    c.set_review_rows(file, &rows, true);
+                } else if approved && !button.is_active() {
+                    button.set_active(true);
+                }
+            }));
+            file_header.pack_end(&approve, false, false, 0);
+        }
+        card.pack_start(&file_header, false, false, 0);
         if let Some(role) = flow
             .file_roles
             .get(&file.path)
@@ -131,11 +229,20 @@ fn place_evidence(
             style(&excerpt, css);
             button.add(&excerpt);
             button.set_tooltip_text(Some("Show this change with context in the diff"));
+            if let Some(accessible) = button.accessible() {
+                accessible.set_name(&display_text(&format!(
+                    "Show patch in {} at {}",
+                    file.path, hunk.caption
+                )));
+            }
             let offset = hunk.start;
+            let rows = hunk.rows.clone();
             let id = entry.file;
-            button.connect_clicked(
-                glib::clone!(@weak c => move |_| c.changes.reveal_patch(id, offset)),
-            );
+            button.connect_clicked(glib::clone!(@weak c => move |_| {
+                c.focus_evidence_file(id);
+                c.evidence_excerpt.set(Some((id, offset)));
+                c.changes.reveal_patch(id, offset, &rows);
+            }));
             patches.pack_start(&button, false, false, 0);
         }
         let scroll = crate::widgets::scroll(&patches);
@@ -147,14 +254,10 @@ fn place_evidence(
         grid.attach(&card, (i % columns) as i32, (i / columns) as i32, 1, 1);
     }
     board.put(&section, x, y);
+    c.sync_evidence_approvals();
     section.show_all();
     let width = card_width * columns as i32 + px(10.) * (columns as i32 - 1);
     let height = section.preferred_height_for_width(width).1;
     section.set_size_request(width, height);
-    Some((
-        section,
-        file_count,
-        x + width + px(12.),
-        y + height + px(12.),
-    ))
+    Some((section, x + width + px(12.), y + height + px(12.)))
 }

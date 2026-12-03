@@ -489,7 +489,7 @@ impl Canvas {
         review: &crate::backend::Review,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<(), String> {
-        let current = super::Progress::open(&review.scope, &review.merge, &review.head)?;
+        let current = super::progress::Progress::open(&review.scope, &review.merge, &review.head)?;
         let Some((merge, head)) = current
             .uncatalogued_comparison()
             .map_err(|e| e.to_string())?
@@ -510,7 +510,7 @@ impl Canvas {
             .map(|f| super::patch_text(&f.patch))
             .collect::<Vec<_>>();
         let flow = ReviewFlow::load(&bundle, &merge, &head, &paths, &files, &patches)?;
-        super::Progress::open(&review.scope, &merge, &head)?
+        super::progress::Progress::open(&review.scope, &merge, &head)?
             .reconcile_boxes(&flow.box_reviews, &files)
             .map_err(|e| e.to_string())?;
         Ok(())

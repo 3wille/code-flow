@@ -7,8 +7,10 @@ mod pipeline;
 mod support;
 pub use pipeline::generate;
 pub(crate) use support::locale;
-pub const CACHE_FOLDER: &str = "authored-flows-v11";
-const PREVIOUS_CACHES: [&str; 5] = [
+pub const CACHE_FOLDER: &str = "authored-flows-v14";
+const PREVIOUS_CACHES: [&str; 7] = [
+    "authored-flows-v13",
+    "authored-flows-v11",
     "authored-flows-v10",
     "authored-flows-v9",
     "authored-flows-v8",
@@ -392,6 +394,7 @@ mod tests {
         let head = repo.resolve("HEAD").unwrap();
         let review = Review {
             head: head.clone(),
+            base: head.clone(),
             merge: head,
             scope: String::new(),
             files: vec![crate::canvas::FilePatch {
