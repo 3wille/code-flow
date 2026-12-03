@@ -271,7 +271,7 @@ def check_chat_retry(chats):
 
     Atspi.init()
     window = until("review window", lambda: find(Atspi.get_desktop(0), "frame", MAIN))
-    send = find(window, "push button", "Send")
+    send = find(window, "push button", "Ask")
     entry = next(widget for widget in children(send.get_parent().get_parent())
                  if widget.get_role_name() == "text")
     (conversation,) = chats.iterdir()

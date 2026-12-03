@@ -2,8 +2,9 @@
 //! touches widgets or changes which review is active.
 mod conversations;
 mod notes;
+mod review_edit;
 
-use crate::backend::{self, pi, pr_scope, str_field, Result};
+use crate::backend::{self, pi, pr_scope, str_field, PrRevision, Result};
 use crate::widgets::{button, clear, display_text, entry, hbox, label, scroll, vbox};
 use gtk::prelude::*;
 use serde_json::{json, Value};
@@ -30,8 +31,9 @@ impl Sidebar {
         root: PathBuf,
         context: impl Fn() -> Result<Value> + 'static,
         busy: impl Fn(bool) + 'static,
+        revision_checked: impl Fn(u64, PrRevision, PrRevision) + 'static,
     ) -> Self {
-        let assistant = Chat::new(root.clone(), context, busy);
+        let assistant = Chat::new(root.clone(), context, busy, revision_checked);
         let notebook = notes::Notes::new();
         let threads = conversations::Conversations::new(root);
         Self {
@@ -61,6 +63,12 @@ impl Sidebar {
     }
     pub fn load_conversations(&self) {
         self.threads.load();
+    }
+
+    pub fn revision_refreshed(&self) {
+        if self.assistant.status.text() == STALE_REVIEW {
+            self.assistant.status.set_text("");
+        }
     }
     pub fn stop(&self) {
         self.assistant.cancel.store(true, Ordering::Relaxed);
@@ -218,6 +226,7 @@ struct Chat {
     scroll: gtk::ScrolledWindow,
     input: gtk::Entry,
     send: gtk::Button,
+    prepare_edit: gtk::Button,
     stop: gtk::Button,
     status: gtk::Label,
     root: PathBuf,
@@ -227,23 +236,26 @@ struct Chat {
     worker: RefCell<Option<std::thread::JoinHandle<()>>>,
     context: Box<dyn Fn() -> backend::Result<Value>>,
     busy_changed: Box<dyn Fn(bool)>,
+    revision_checked: Box<dyn Fn(u64, PrRevision, PrRevision)>,
     history: RefCell<Vec<Value>>,
     reply: RefCell<Option<Card>>,
 }
 
 const MODEL_HINT: &str = "Model / effort: checked when sending";
+const STALE_REVIEW: &str = "Refresh this PR before using chat.";
 
 impl Chat {
     fn new(
         root: PathBuf,
         context: impl Fn() -> Result<Value> + 'static,
         busy: impl Fn(bool) + 'static,
+        revision_checked: impl Fn(u64, PrRevision, PrRevision) + 'static,
     ) -> Rc<Self> {
         let panel = vbox(10);
         panel.set_margin(12);
         panel.set_size_request(390, -1);
         let heading = hbox(8);
-        heading.pack_start(&label("Ask Pi · Read-only", &[]), true, true, 0);
+        heading.pack_start(&label("Pi review chat", &[]), true, true, 0);
         let copy = button("Copy chat");
         copy.set_tooltip_text(Some("Copy this chat as plain text"));
         heading.pack_end(&copy, false, false, 0);
@@ -269,13 +281,19 @@ impl Chat {
         let view = scroll(&messages);
         view.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         panel.pack_start(&view, true, true, 0);
-        let input = entry("Ask about this file…");
+        let input = entry("Describe a change to the selected code…");
         panel.pack_start(&input, false, false, 0);
         let actions = hbox(8);
-        let send = button("Send");
+        let send = button("Ask");
+        send.set_tooltip_text(Some("Ask a read-only question about the review"));
+        let prepare_edit = button("Prepare edit");
+        prepare_edit.set_tooltip_text(Some("Propose an edit to the current file on your own PR"));
+        prepare_edit.set_sensitive(false);
         let stop = button("Stop");
         send.set_sensitive(false);
         stop.set_sensitive(false);
+        actions.pack_start(&prepare_edit, false, false, 0);
+        crate::theme::style(&prepare_edit, "primary");
         actions.pack_start(&send, false, false, 0);
         actions.pack_start(&stop, false, false, 0);
         panel.pack_start(&actions, false, false, 0);
@@ -292,6 +310,7 @@ impl Chat {
             scroll: view,
             input,
             send,
+            prepare_edit,
             stop,
             status,
             root,
@@ -301,6 +320,7 @@ impl Chat {
             worker: Default::default(),
             context: Box::new(context),
             busy_changed: Box::new(busy),
+            revision_checked: Box::new(revision_checked),
             history: Default::default(),
             reply: Default::default(),
         });
@@ -310,10 +330,12 @@ impl Chat {
                 c.send();
             }
         });
+        obj.prepare_edit
+            .connect_clicked(glib::clone!(@weak obj => move |_| obj.prepare_review_edit()));
         let weak = Rc::downgrade(&obj);
         obj.input.connect_activate(move |_| {
             if let Some(c) = weak.upgrade() {
-                c.send();
+                c.prepare_review_edit();
             }
         });
         let weak = Rc::downgrade(&obj);
@@ -389,7 +411,14 @@ impl Chat {
         self.status.set_text("Chat copied to clipboard.");
     }
     fn preview(&self) {
-        let message = match (self.context)() {
+        let context = (self.context)();
+        self.prepare_edit.set_sensitive(
+            !self.busy.get()
+                && context
+                    .as_ref()
+                    .is_ok_and(|value| value["file"].is_string()),
+        );
+        let message = match context {
             Ok(value) => {
                 let mut s = format!(
                     "PR #{} · {}\n{}",
@@ -413,8 +442,10 @@ impl Chat {
             }
             Err(e) => e,
         };
-        self.context_label.set_text(&message.replace('\n', " · "));
-        self.context_label.set_tooltip_text(Some(&message));
+        if self.context_label.tooltip_text().as_deref() != Some(message.as_str()) {
+            self.context_label.set_text(&message.replace('\n', " · "));
+            self.context_label.set_tooltip_text(Some(&message));
+        }
     }
     fn set_busy(&self, busy: bool) {
         self.busy.set(busy);
@@ -422,6 +453,7 @@ impl Chat {
         self.send
             .set_sensitive(self.number.get().is_some() && !busy);
         self.stop.set_sensitive(busy);
+        self.prepare_edit.set_sensitive(false);
         (self.busy_changed)(busy);
     }
     fn send(self: &Rc<Self>) {
@@ -439,6 +471,49 @@ impl Chat {
                 return;
             }
         };
+        self.with_fresh_revision(context, move |chat, context| {
+            chat.send_question(number, question, context);
+        });
+    }
+
+    fn with_fresh_revision(
+        self: &Rc<Self>,
+        context: Value,
+        ready: impl FnOnce(&Rc<Self>, Value) + 'static,
+    ) {
+        let Some((number, displayed)) = context_revision(&context) else {
+            self.status.set_text("Open the PR review first.");
+            return;
+        };
+        self.set_busy(true);
+        self.status.set_text("Checking for PR updates…");
+        self.cancel.store(false, Ordering::Relaxed);
+        let root = self.root.clone();
+        let cancel = self.cancel.clone();
+        glib::MainContext::default().spawn_local(glib::clone!(@weak self as chat => async move {
+            let result = gio::spawn_blocking(move || PrRevision::fetch(&root, number, Some(&cancel))).await;
+            chat.set_busy(false);
+            if chat.cancel.load(Ordering::Relaxed) {
+                chat.status.set_text("Stopped.");
+                return;
+            }
+            match result {
+                Ok(Ok(latest)) => {
+                    let fresh = displayed == latest;
+                    (chat.revision_checked)(number, displayed, latest);
+                    if fresh {
+                        ready(&chat, context);
+                    } else {
+                        chat.status.set_text(STALE_REVIEW);
+                    }
+                }
+                Ok(Err(err)) => chat.status.set_text(&format!("Could not check the PR: {err}")),
+                Err(_) => chat.status.set_text("Could not check the PR."),
+            }
+        }));
+    }
+
+    fn send_question(self: &Rc<Self>, number: u64, question: String, context: Value) {
         self.preview();
         self.set_busy(true);
         self.model.set_text(MODEL_HINT);
@@ -556,4 +631,17 @@ impl Chat {
             }
         });
     }
+}
+
+fn context_revision(context: &Value) -> Option<(u64, PrRevision)> {
+    let number = context["pr"].as_u64()?;
+    let head = context["head"]
+        .as_str()
+        .filter(|value| !value.is_empty())?
+        .to_owned();
+    let base = context["base"]
+        .as_str()
+        .filter(|value| !value.is_empty())?
+        .to_owned();
+    Some((number, PrRevision { head, base }))
 }

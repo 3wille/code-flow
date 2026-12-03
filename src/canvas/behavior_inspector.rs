@@ -1,4 +1,4 @@
-use super::review_flow::GraphNode;
+use super::{patch_view::set_patch, review_flow::GraphNode};
 use super::{Canvas, Hit, PatchText, Selection, H, V};
 use crate::widgets::{button, display_text, label};
 use gtk::prelude::*;
@@ -10,7 +10,6 @@ mod revision;
 
 struct Target {
     path: String,
-    label: String,
     line: Option<usize>,
     old: bool,
     source: Option<String>,
@@ -39,21 +38,13 @@ pub(super) struct BehaviorInspector {
     canvas: Weak<Canvas>,
     title: gtk::Label,
     why: gtk::Label,
-    picker: gtk::ComboBoxText,
     location: gtk::Label,
     since: gtk::ToggleButton,
-    full: gtk::ToggleButton,
-    approve: gtk::Button,
     progress: gtk::Label,
-    next: gtk::Button,
-    back: gtk::Button,
     text: gtk::TextView,
-    targets: RefCell<Vec<Target>>,
+    target: RefCell<Option<Target>>,
     step_title: RefCell<Option<String>>,
     box_index: Cell<Option<usize>>,
-    // A navigation target in the file's patch, independent of its Flowgen anchor.
-    change_row: Cell<Option<usize>>,
-    excerpt: RefCell<Option<Range<usize>>>,
     updating: Cell<bool>,
     // Present only when this text is actually part of the selectable PR diff.
     diff_rows: RefCell<Option<DiffRows>>,
@@ -70,21 +61,12 @@ impl BehaviorInspector {
         title.set_width_chars(6);
         header.pack_start(&title, true, true, 0);
 
-        let picker = gtk::ComboBoxText::new();
-        picker.set_tooltip_text(Some("Code and evidence for this behavior"));
-        for cell in picker.cells() {
-            if let Ok(cell) = cell.downcast::<gtk::CellRendererText>() {
-                cell.set_max_width_chars(30);
-                cell.set_ellipsize(pango::EllipsizeMode::End);
-            }
-        }
-        header.pack_start(&picker, false, false, 0);
         let since = gtk::ToggleButton::with_label("Since your review");
         since.set_tooltip_text(Some("Compare this box with its previous review"));
         header.pack_start(&since, false, false, 0);
-        let full = gtk::ToggleButton::with_label("Full file diff");
-        header.pack_start(&full, false, false, 0);
+
         let close = button("Close detail");
+        close.set_tooltip_text(Some("Show all changes in this flow"));
         header.pack_end(&close, false, false, 0);
         widget.pack_start(&header, false, false, 0);
 
@@ -92,15 +74,10 @@ impl BehaviorInspector {
         let location = label("", &["muted"]);
         location.set_ellipsize(pango::EllipsizeMode::Middle);
         review.pack_start(&location, true, true, 0);
-        let back = button("Back to step");
-        review.pack_start(&back, false, false, 0);
-        let approve = button("Approve shown changes");
-        review.pack_start(&approve, false, false, 0);
+
         let progress = label("", &["muted"]);
         review.pack_start(&progress, false, false, 0);
-        let next = button("Next unreviewed");
-        next.set_tooltip_text(Some("Open the next unapproved change in this file"));
-        review.pack_start(&next, false, false, 0);
+
         widget.pack_start(&review, false, false, 0);
 
         let why = label("", &["muted"]);
@@ -109,13 +86,10 @@ impl BehaviorInspector {
         why.set_max_width_chars(100);
         why.set_no_show_all(true);
         widget.pack_start(&why, false, false, 0);
-        let text = gtk::TextView::new();
-        text.set_editable(false);
-        text.set_monospace(true);
+        let text = super::patch_view::text();
         text.set_cursor_visible(false);
         text.set_left_margin(6);
-        Canvas::style_patch_tags(&text);
-        text.connect_style_updated(Canvas::style_patch_tags);
+        canvas.changes.apply_font(&text);
         let anchor_tag = gtk::TextTag::new(Some("behavior-line"));
         anchor_tag.set_weight(700);
         anchor_tag.set_underline(pango::Underline::Single);
@@ -133,73 +107,21 @@ impl BehaviorInspector {
             canvas: Rc::downgrade(canvas),
             title,
             why,
-            picker,
             location,
             since,
-            full,
-            approve,
             progress,
-            next,
-            back,
             text,
-            targets: RefCell::default(),
+            target: RefCell::default(),
             step_title: RefCell::default(),
             box_index: Cell::new(None),
-            change_row: Cell::new(None),
-            excerpt: RefCell::default(),
             updating: Cell::new(false),
             diff_rows: RefCell::default(),
         });
-        pane.picker
-            .connect_changed(glib::clone!(@weak pane => move |_| {
-                if !pane.updating.replace(true) {
-                    pane.since.set_active(false);
-                    pane.render(true);
-                }
-            }));
-        pane.full
-            .connect_toggled(glib::clone!(@weak pane => move |_| {
-                if !pane.updating.replace(true) {
-                    pane.since.set_active(false);
-                    pane.render(false);
-                }
-            }));
         pane.since
             .connect_toggled(glib::clone!(@weak pane => move |_| {
-                if !pane.updating.replace(true) {
-                    pane.picker.set_active(Some(0));
-                    pane.render(true);
+                if !pane.updating.get() {
+                    pane.render();
                 }
-            }));
-        pane.approve
-            .connect_clicked(glib::clone!(@weak pane => move |_| {
-                if pane.updating.get() || pane.full.is_active() || pane.change_row.get().is_none() { return }
-                let Some(c) = pane.canvas.upgrade() else { return };
-                let Some(i) = c.active.get() else { return };
-                let rows = pane.excerpt.borrow().clone();
-                if let Some(rows) = rows {
-                    c.set_snippet_reviewed(i, rows, true);
-                }
-            }));
-        pane.next
-            .connect_clicked(glib::clone!(@weak pane => move |_| {
-                let Some(c) = pane.canvas.upgrade() else { return };
-                let Some(i) = c.active.get() else { return };
-                if let Some(row) = pane.next_destination(&c, i) {
-                    pane.change_row.set(Some(row));
-                    pane.updating.set(true);
-                    pane.since.set_active(false);
-                    pane.full.set_active(false);
-                    pane.render(false);
-                }
-            }));
-        pane.back
-            .connect_clicked(glib::clone!(@weak pane => move |_| {
-                // A file-only evidence link has no step of its own. Return to the
-                // original step even if its source is in a different file.
-                pane.updating.set(true);
-                pane.picker.set_active(Some(0));
-                pane.render(true);
             }));
         close.connect_clicked(glib::clone!(@weak pane => move |_| pane.close()));
         pane.text
@@ -229,9 +151,8 @@ impl BehaviorInspector {
         let Some(a) = node.anchors.get(anchor) else {
             return;
         };
-        let mut targets = vec![Target {
+        let target = Target {
             path: node.file.clone(),
-            label: "Source".to_owned(),
             line: Some(a.line),
             old: a.side == "base",
             source: a.source.clone(),
@@ -247,21 +168,25 @@ impl BehaviorInspector {
                 .filter(|s| s.side == a.side && s.line > a.line)
                 .map(|s| s.line)
                 .min(),
-        }];
-        targets.extend(a.related.iter().map(|link| Target {
-            path: link.file.clone(),
-            label: link.label.clone(),
-            line: link.line,
-            old: link.side == "base",
-            source: link.source.clone(),
-            previous: None,
-            following: None,
-        }));
+        };
         self.box_index.set(Some(index));
-        self.show(Some(&a.show), targets);
+        self.show(Some(&a.show), target);
+        if let Some(stack) = self.stack() {
+            stack.set_visible_child_name("changes");
+        }
     }
 
-    pub(super) fn open_file(&self, index: usize) {
+    fn stack(&self) -> Option<gtk::Stack> {
+        self.widget.parent()?.downcast().ok()
+    }
+
+    fn show_review_page(&self) {
+        if let Some(stack) = self.stack() {
+            stack.set_visible_child_name("file-review");
+        }
+    }
+
+    fn open_file(&self, index: usize) {
         let Some(c) = self.canvas.upgrade() else {
             return;
         };
@@ -269,46 +194,31 @@ impl BehaviorInspector {
         self.box_index.set(None);
         self.show(
             None,
-            vec![Target {
+            Target {
                 path: file.path.clone(),
-                label: "File".into(),
                 line: None,
                 old: false,
                 source: None,
                 previous: None,
                 following: None,
-            }],
+            },
         );
+        self.show_review_page();
     }
 
-    fn show(&self, title: Option<&str>, targets: Vec<Target>) {
+    fn show(&self, title: Option<&str>, target: Target) {
         self.updating.set(true);
         self.since.set_active(false);
         self.step_title.replace(title.map(str::to_owned));
-        self.picker.remove_all();
-        for target in &targets {
-            let name = target.path.rsplit('/').next().unwrap_or(&target.path);
-            let same_name = targets.iter().any(|other| {
-                other.path != target.path && other.path.rsplit('/').next() == Some(name)
-            });
-            let name = if let Some(folder) = target.path.rsplit('/').nth(1).filter(|_| same_name) {
-                format!("{folder}/{name}")
-            } else {
-                name.to_owned()
-            };
-            self.picker
-                .append_text(&display_text(&format!("{} · {name}", target.label)));
-        }
-        self.picker.set_visible(targets.len() > 1);
-        self.targets.replace(targets);
-        self.picker.set_active(Some(0));
+        self.target.replace(Some(target));
         self.widget.show();
-        self.render(true);
+        self.render();
     }
 
     pub(super) fn show_revision(&self) {
         if self.since.is_visible() {
             self.since.set_active(true);
+            self.show_review_page();
         }
     }
 
@@ -339,10 +249,7 @@ impl BehaviorInspector {
         let prior = self.updating.replace(true);
         let index = c.active.get();
         let (done, total) = index.map(|i| c.file_progress(i)).unwrap_or_default();
-        let (approved, available) = index
-            .zip(self.excerpt.borrow().clone())
-            .map(|(i, rows)| c.snippet_progress(i, rows))
-            .unwrap_or_default();
+
         let file_viewed = total > 0 && done == total;
         let summary = if file_viewed {
             format!("{done}/{total} changes approved · File viewed")
@@ -353,44 +260,11 @@ impl BehaviorInspector {
         self.progress.set_visible(index.is_some());
         self.progress
             .set_tooltip_text(Some("Approval progress for this file across all flows"));
-        let file_changes = self.change_row.get().is_some();
-        self.approve
-            .set_visible(file_changes && !self.full.is_active());
-        self.approve.set_sensitive(approved < available);
-        self.approve.set_tooltip_text(Some(&format!(
-            "{approved}/{available} changes in this excerpt already approved"
-        )));
-        self.back
-            .set_visible(file_changes && self.step_title.borrow().is_some());
-        self.next.set_label(if file_changes {
-            "Next unreviewed"
-        } else {
-            "Review file changes"
-        });
-        self.next.set_visible(index.is_some());
-        self.next
-            .set_sensitive(index.and_then(|i| self.next_destination(&c, i)).is_some());
         self.updating.set(prior);
     }
 
-    fn next_destination(&self, c: &Canvas, i: usize) -> Option<usize> {
-        if self.change_row.get().is_none() {
-            return c
-                .next_unreviewed_row(i, 0)
-                .or_else(|| c.patches[i].review_rows().first().copied());
-        }
-        let shown = self.excerpt.borrow();
-        let after = shown.as_ref().map_or(0, |rows| rows.end);
-        c.next_unreviewed_row(i, after)
-            .filter(|row| !shown.as_ref().is_some_and(|rows| rows.contains(row)))
-    }
-
     pub(super) fn in_file_review(&self) -> bool {
-        self.widget.is_visible()
-            && (self.change_row.get().is_some()
-                || self.full.is_active()
-                || self.picker.active().is_some_and(|index| index != 0)
-                || self.step_title.borrow().is_none())
+        self.widget.is_visible() && self.step_title.borrow().is_none()
     }
 
     pub(super) fn anchor_rows(patch: &PatchText, line: usize, old: bool) -> Option<Range<usize>> {
@@ -403,19 +277,18 @@ impl BehaviorInspector {
 
     pub(super) fn highlight_hit(&self, hit: Hit) {
         self.open_file(hit.file);
-        self.full.set_active(true);
         let buffer = self.text.buffer().unwrap();
         let start = buffer.iter_at_offset(hit.start);
         buffer.apply_tag_by_name("search-current", &start, &buffer.iter_at_offset(hit.end));
         self.scroll_to(&start);
     }
 
-    fn render(&self, reset_mode: bool) {
+    fn render(&self) {
         let Some(c) = self.canvas.upgrade() else {
             return;
         };
-        let targets = self.targets.borrow();
-        let Some(target) = self.picker.active().and_then(|i| targets.get(i as usize)) else {
+        let selected = self.target.borrow();
+        let Some(target) = selected.as_ref() else {
             return;
         };
         self.updating.set(true);
@@ -430,31 +303,17 @@ impl BehaviorInspector {
         c.update_location();
         let patch = index.map(|i| &c.patches[i]);
         let anchor = patch.and_then(|p| p.source_row(target.line?, target.old));
-        self.full.set_visible(patch.is_some());
-        if reset_mode {
-            self.full.set_active(false);
-            // A whole-file link starts where review can continue, even if the
-            // author didn't attach any behavior to this part of the patch.
-            let first = index.filter(|_| target.line.is_none()).and_then(|i| {
-                c.next_unreviewed_row(i, 0)
-                    .or_else(|| c.patches[i].review_rows().first().copied())
-            });
-            self.change_row.set(first);
-        }
-        let change_row = self.change_row.get();
+        let full_file = target.line.is_none();
         if self.render_revision(&c) {
             self.finish_render(&c);
             return;
         }
         let name = target.path.rsplit('/').next().unwrap_or(&target.path);
-        let title = if change_row.is_some() {
-            format!("File changes · {name}")
-        } else {
-            self.step_title
-                .borrow()
-                .clone()
-                .unwrap_or_else(|| name.to_owned())
-        };
+        let title = self
+            .step_title
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| name.to_owned());
         self.title.set_markup(&format!(
             "<b>{}</b>",
             glib::markup_escape_text(&display_text(&title))
@@ -467,11 +326,9 @@ impl BehaviorInspector {
             (_, Some(_)) => "Source context",
             _ => "File diff",
         };
-        let location = match (self.full.is_active(), change_row, target.line) {
-            (true, _, _) => format!("Full file diff   ·   {}", target.path),
-            (false, Some(_), _) => format!("File changes   ·   {}", target.path),
-            (_, _, Some(line)) => format!("{status}   ·   {side} L{line}   ·   {}", target.path),
-            _ => format!("{status}   ·   {}", target.path),
+        let location = match target.line {
+            None => format!("Full file diff   ·   {}", target.path),
+            Some(line) => format!("{status}   ·   {side} L{line}   ·   {}", target.path),
         };
         let source = target.source.as_deref().or_else(|| {
             let p = patch?;
@@ -481,12 +338,9 @@ impl BehaviorInspector {
                 .nth(row)
                 .map(|line| source_code(p, row, line))
         });
-        let pinned = source.map(str::trim).filter(|s| {
-            !s.is_empty()
-                && status == "Source context"
-                && !self.full.is_active()
-                && change_row.is_none()
-        });
+        let pinned = source
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && status == "Source context");
         if let (Some(source), Some(line)) = (pinned, target.line) {
             let short: String = source.chars().take(72).collect();
             let ellipsis = if short.len() < source.len() {
@@ -507,40 +361,44 @@ impl BehaviorInspector {
         }
         let buffer = self.text.buffer().unwrap();
         self.diff_rows.take();
-        self.excerpt.replace(None);
-        let focus = change_row.or(anchor.map(|(row, _)| row));
+        let focus = anchor.map(|(row, _)| row);
         match (patch, focus) {
-            (Some(p), _) if self.full.is_active() => {
+            (Some(p), _) if full_file => {
                 self.diff_rows.replace(Some(DiffRows::Contiguous(0)));
                 set_patch(&buffer, p, &p.content, 0);
                 if let Some(row) = focus {
-                    self.mark_line(row as i32);
+                    self.mark_patch_line(p, row, row as i32);
                 }
             }
-            (Some(p), Some(row))
-                if change_row.is_some() || anchor.is_some_and(|(_, kind)| kind != "context") =>
-            {
+            (Some(p), Some(row)) if anchor.is_some_and(|(_, kind)| kind != "context") => {
                 let rows = changed_block(p, row);
                 let (excerpt, first_char) = slice_rows(&p.content, rows.clone());
                 self.diff_rows
                     .replace(Some(DiffRows::Contiguous(rows.start as i32)));
                 set_patch(&buffer, p, excerpt, first_char);
-                self.mark_line((row - rows.start) as i32);
-                self.excerpt.replace(Some(rows));
+                self.mark_patch_line(p, row, (row - rows.start) as i32);
             }
             (Some(p), Some(row)) => {
                 let source = source_context(p, row, target.old, target.previous, target.following);
                 buffer.set_text(&source.text);
-                self.emphasize_line(source.focus as i32);
+                let prefix = format!("→ {:>5}   ", target.line.unwrap_or_default());
+                let column = source
+                    .text
+                    .lines()
+                    .nth(source.focus)
+                    .and_then(|line| line.strip_prefix(&prefix))
+                    .map_or(0, |code| prefix.chars().count() + indent_width(code));
+                self.mark_line(source.focus as i32, column);
                 self.diff_rows
                     .replace(Some(DiffRows::Source(source.diff_rows)));
-                self.scroll_to(&buffer.start_iter());
             }
             _ => match (&target.source, target.line) {
                 (Some(source), Some(line)) => {
                     buffer.set_text(&display_text(&format!("→ {line:>5}   {source}")));
-                    self.emphasize_line(0);
-                    self.scroll_to(&buffer.start_iter());
+                    self.mark_line(
+                        0,
+                        format!("→ {line:>5}   ").chars().count() + indent_width(source),
+                    );
                 }
                 (_, Some(line)) => buffer.set_text(&format!("Line {line} is outside the PR diff.")),
                 _ => buffer.set_text("No file diff for this source."),
@@ -570,7 +428,7 @@ impl BehaviorInspector {
     fn render_revision(&self, c: &Canvas) -> bool {
         let flow = c.flow.borrow();
         let group = c.graph_group.get();
-        let changes = c.box_changes.borrow();
+        let changes = c.review.box_changes.borrow();
         let box_revision = self.box_index.get().and_then(|index| {
             let flow = flow.as_ref()?;
             let b = flow.box_reviews.get(group)?.get(index)?;
@@ -604,7 +462,6 @@ impl BehaviorInspector {
             None => format!("{info} · {}", node.file),
         };
         self.location.set_text(&display_text(&location));
-        self.excerpt.take();
         self.diff_rows.take();
         let buffer = self.text.buffer().unwrap();
         match (previous, b.source.as_deref()) {
@@ -634,9 +491,26 @@ impl BehaviorInspector {
         true
     }
 
-    fn mark_line(&self, row: i32) {
+    fn mark_patch_line(&self, patch: &PatchText, source_row: usize, row: i32) {
+        let column = patch.content.lines().nth(source_row).map_or(0, |rendered| {
+            if patch
+                .source_line(source_row, true)
+                .or_else(|| patch.source_line(source_row, false))
+                .is_none()
+            {
+                return 0;
+            }
+            let code = source_code(patch, source_row, rendered);
+            rendered[..rendered.len() - code.len()].chars().count() + indent_width(code)
+        });
+        self.mark_line(row, column);
+    }
+
+    fn mark_line(&self, row: i32, column: usize) {
         self.emphasize_line(row);
-        self.scroll_to(&self.text.buffer().unwrap().iter_at_line(row));
+        let mut start = self.text.buffer().unwrap().iter_at_line(row);
+        start.forward_chars(column as i32);
+        self.scroll_to(&start);
     }
 
     fn emphasize_line(&self, row: i32) {
@@ -652,9 +526,23 @@ impl BehaviorInspector {
         let buffer = self.text.buffer().unwrap();
         buffer.place_cursor(position);
         if let Some(mark) = buffer.get_insert() {
-            self.text.scroll_to_mark(&mark, 0., true, 0., 0.35);
+            self.text.scroll_to_mark(&mark, 0., true, 0.15, 0.35);
         }
     }
+}
+
+fn indent_width(code: &str) -> usize {
+    if code.trim().is_empty() {
+        0
+    } else {
+        code.chars().take_while(|ch| ch.is_whitespace()).count()
+    }
+}
+
+#[test]
+fn focuses_on_the_first_code_character() {
+    assert_eq!(indent_width("  \t échec()"), 4);
+    assert_eq!(indent_width("    "), 0);
 }
 
 /// A box covers the consecutive additions and removals at a changed anchor.
@@ -772,22 +660,6 @@ fn slice_rows(text: &str, rows: Range<usize>) -> (&str, i32) {
         text[start..start + size].trim_end_matches('\n'),
         text[..start].chars().count() as i32,
     )
-}
-
-fn set_patch(buffer: &gtk::TextBuffer, patch: &PatchText, content: &str, offset: i32) {
-    buffer.set_text(content);
-    let end = offset + buffer.char_count();
-    for &(kind, first, last) in &patch.ranges {
-        let from = first.max(offset);
-        let to = last.min(end);
-        if from < to {
-            buffer.apply_tag_by_name(
-                kind,
-                &buffer.iter_at_offset(from - offset),
-                &buffer.iter_at_offset(to - offset),
-            );
-        }
-    }
 }
 
 #[cfg(test)]

@@ -35,7 +35,6 @@ fn mapped_widget<T: glib::object::IsA<gtk::Widget>>(
 #[test]
 #[ignore = "requires a visible desktop, authorized live PR/Pi, and isolated state"]
 fn review_by_flow() {
-    use gdk::prelude::WindowExtManual;
     let number = std::env::var("CODE_FLOW_BENCH_PR").expect("Set CODE_FLOW_BENCH_PR");
     let _ = number.parse::<u64>().unwrap();
     let artifacts = PathBuf::from(
@@ -51,9 +50,19 @@ fn review_by_flow() {
     fs::write(state.join("help-seen"), []).unwrap();
     gtk::init().unwrap();
     let app = App::new(crate::theme::Appearance::new(true));
+    let photo = |stage| {
+        crate::widgets::capture_window(
+            &app.window,
+            &artifacts.join(format!("pr-{number}-{stage}.png")),
+        )
+    };
     app.start();
     app.window.maximize();
-    app.notebook.hide();
+    assert!(!app.notebook.is_visible(), "Sidebar should start hidden");
+    app.toggle_sidebar();
+    assert!(app.notebook.is_visible());
+    app.toggle_sidebar();
+    assert!(!app.notebook.is_visible());
     until("branch refresh", 100, || !app.refreshing.get());
     app.mode.set_active(Some(1));
     app.pr.set_text(&number);
@@ -64,6 +73,18 @@ fn review_by_flow() {
         "{}",
         app.status.text()
     );
+    let frame = Instant::now();
+    until("paint overview", 3, || {
+        frame.elapsed() >= Duration::from_millis(350)
+    });
+    photo("overview");
+    app.toggle_sidebar();
+    let frame = Instant::now();
+    until("paint sidebar", 3, || {
+        frame.elapsed() >= Duration::from_millis(350)
+    });
+    photo("sidebar");
+    app.toggle_sidebar();
     let clicked = Instant::now();
     app.flows.clicked();
     let anchor = || {
@@ -89,19 +110,6 @@ fn review_by_flow() {
         .clone();
     assert!(board.shows_box_graph(), "{}", app.status.text());
     let pending_at_first = app.stop_tracing.is_visible();
-    let photo = |stage| {
-        let window = app.window.window().unwrap();
-        let pixels = window
-            .pixbuf(0, 0, window.width(), window.height())
-            .unwrap();
-        pixels
-            .savev(
-                artifacts.join(format!("pr-{number}-{stage}.png")),
-                "png",
-                &[],
-            )
-            .unwrap();
-    };
     until("allocate graph viewport", 10, || {
         board.scroll.hadjustment().page_size() > 300.
     });
@@ -110,13 +118,40 @@ fn review_by_flow() {
     let frame = Instant::now();
     until("paint", 3, || frame.elapsed() >= Duration::from_millis(350));
     photo("first");
-    anchor().expect("Clickable source statement").clicked();
     let source = || {
         mapped_widget(board.widget.upcast_ref(), &|v: &gtk::TextView| {
             v.buffer().is_some_and(|b| b.char_count() > 0)
+                && v.accessible()
+                    .is_some_and(|item| item.name().as_deref() == Some("Changes in this flow"))
         })
     };
-    until("source inspector", 10, || source().is_some());
+    let highlighted = |view: &gtk::TextView, name: &str| {
+        let buffer = view.buffer().unwrap();
+        let tag = buffer.tag_table().unwrap().lookup(name).unwrap();
+        let mut line = buffer.iter_at_mark(&buffer.get_insert().unwrap());
+        line.set_line_offset(0);
+        line.has_tag(&tag)
+    };
+    until("first step is highlighted in the changes list", 10, || {
+        source().is_some_and(|view| highlighted(&view, "flow-current-step"))
+    });
+    let source_view = source().unwrap();
+    let viewport_width = board.scroll.allocated_width();
+    let (source_x, _) = source_view
+        .translate_coordinates(&board.scroll, 0, 0)
+        .unwrap();
+    assert!(
+        source_x >= viewport_width,
+        "Step code should be to the right of the diagram"
+    );
+    let proportion = f64::from(viewport_width) / f64::from(board.widget.allocated_width());
+    assert!(
+        (0.55..=0.65).contains(&proportion),
+        "Diagram width fraction: {proportion}"
+    );
+    anchor().expect("Clickable source statement").clicked();
+    assert_eq!(source().unwrap(), source_view);
+    assert!(highlighted(&source_view, "flow-current-step"));
     let buffer = source().unwrap().buffer().unwrap();
     let evidence = || {
         buffer
@@ -136,7 +171,343 @@ fn review_by_flow() {
     assert_eq!(source().unwrap().buffer().unwrap(), buffer);
     assert_eq!(evidence(), before);
     assert_eq!(focus, board.active_file().map(|f| f.path.clone()));
+    let approve = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::CheckButton| {
+        button
+            .accessible()
+            .and_then(|item| item.name())
+            .is_some_and(|name| name.starts_with("Approve changes in "))
+            && !button.is_active()
+    })
+    .expect("An unapproved file block");
+    let name = approve.accessible().unwrap().name().unwrap();
+    let file = name.strip_prefix("Approve changes in ").unwrap();
+    let patch_prefix = format!("Show patch in {file} at ");
+    let patch = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+        button
+            .accessible()
+            .and_then(|item| item.name())
+            .is_some_and(|name| name.starts_with(&patch_prefix) && name.contains("@@ "))
+    })
+    .expect("A patch in the unapproved block");
+    let flow_approval = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::CheckButton| {
+        button
+            .accessible()
+            .and_then(|item| item.name())
+            .is_some_and(|name| name.starts_with("Approve box: "))
+    })
+    .unwrap();
+    let was_approved = flow_approval.is_active();
+    patch.clicked();
+    assert!(
+        highlighted(&source_view, "flow-current-excerpt"),
+        "The matching patch line must be highlighted"
+    );
+    let mut row = buffer.iter_at_mark(&buffer.get_insert().unwrap());
+    row.set_line_offset(0);
+    assert!(
+        matches!(row.char(), Some('+' | '-')),
+        "Scroll to the changed line, not just the hunk header"
+    );
+    let frame = Instant::now();
+    until("paint evidence highlight", 3, || {
+        frame.elapsed() >= Duration::from_millis(350)
+    });
+    photo("evidence-highlight");
+    let mut end = row;
+    end.forward_to_line_end();
+    buffer.select_range(&end, &row);
+    let selected = board
+        .selection()
+        .expect("The right-hand code selection attaches to chat");
+    assert_eq!(selected.path, file);
+    let scroll = source_view
+        .parent()
+        .unwrap()
+        .downcast::<gtk::ScrolledWindow>()
+        .unwrap();
+    let scrollbar = scroll.vadjustment();
+    let saved_scroll = scrollbar.value();
+    scrollbar.set_value((saved_scroll + 140.).min(scrollbar.upper() - scrollbar.page_size()));
+    assert_eq!(board.selection().unwrap().text, selected.text);
+    scrollbar.set_value(saved_scroll);
+    #[cfg(windows)]
+    {
+        let selected = drag_code_past_viewport(&source_view, &row, || board.selection());
+        assert_eq!(selected.path, file);
+        assert!(selected.last - selected.first >= 35);
+        photo("long-code-selection");
+    }
+    app.toggle_sidebar();
+    until("edit action is ready for the focused patch", 5, || {
+        mapped_widget(app.notebook.upcast_ref(), &|button: &gtk::Button| {
+            button.label().as_deref() == Some("Prepare edit") && button.is_sensitive()
+        })
+        .is_some()
+    });
+    let frame = Instant::now();
+    until("paint edit controls", 3, || {
+        frame.elapsed() >= Duration::from_millis(350)
+    });
+    photo("edit-action");
+    for label in ["Review selected code", "Other changes · 8 files"] {
+        assert!(
+            mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+                button.label().as_deref() == Some(label)
+            })
+            .is_none()
+        );
+    }
+    app.toggle_sidebar();
+    board.toggle_viewed();
+    assert!(approve.is_active());
+    assert_eq!(
+        flow_approval.is_active(),
+        was_approved,
+        "V in a file block must not toggle a flow box"
+    );
+
+    let approve = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::CheckButton| {
+        button
+            .accessible()
+            .and_then(|item| item.name())
+            .is_some_and(|name| name.starts_with("Approve changes in "))
+            && !button.is_active()
+    })
+    .expect("Another unapproved file block");
+    let name = approve.accessible().unwrap().name().unwrap();
+    let select_name = name.replacen("Approve changes in ", "Select changes in ", 1);
+    let select = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::ToggleButton| {
+        button.accessible().and_then(|item| item.name()).as_deref() == Some(select_name.as_str())
+    })
+    .expect("A file block selection control");
+    assert_eq!(select.allocated_width(), select.allocated_height());
+    select.clicked();
+    let batch = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+        button.label().as_deref() == Some("Approve selected (1)")
+    })
+    .expect("Group approval control");
+    assert!(batch.is_sensitive());
+    let frame = Instant::now();
+    until("paint selection", 3, || {
+        frame.elapsed() >= Duration::from_millis(350)
+    });
+    photo("selected");
+    board.toggle_viewed();
+    assert!(approve.is_active());
+    let frame = Instant::now();
+    until("paint approval", 3, || {
+        frame.elapsed() >= Duration::from_millis(350)
+    });
     photo("ready");
+    let folders = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+        button.label().as_deref() == Some("Back to folders")
+    })
+    .expect("Folder map button");
+    folders.clicked();
+    until("folder map", 20, || !board.shows_flow());
+    let frame = Instant::now();
+    until("paint folder map", 10, || {
+        frame.elapsed() >= Duration::from_millis(550)
+    });
+    photo("folders");
     eprintln!("DESKTOP_BENCH pr={number} files={} first_ms={} complete_ms={} pending_at_first={pending_at_first}",
         board.files().len(), first.as_millis(), complete.as_millis());
+}
+
+#[test]
+#[ignore = "requires a visible desktop, authorized live PR, and isolated state"]
+fn offer_refresh_for_a_stale_review() {
+    let number = std::env::var("CODE_FLOW_BENCH_PR").expect("Set CODE_FLOW_BENCH_PR");
+    let output = PathBuf::from(
+        std::env::var_os("CODE_FLOW_BENCH_OUTPUT").expect("Set CODE_FLOW_BENCH_OUTPUT"),
+    );
+    assert!(std::env::var_os("XDG_STATE_HOME").is_some());
+    fs::create_dir_all(&output).unwrap();
+    let state = backend::state_dir();
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("help-seen"), []).unwrap();
+    gtk::init().unwrap();
+    let app = App::new(crate::theme::Appearance::new(true));
+    app.start();
+    app.window.maximize();
+    until("branch refresh", 100, || !app.refreshing.get());
+    app.mode.set_active(Some(1));
+    app.pr.set_text(&number);
+    app.pr.emit_activate();
+    until("PR overview", 100, || !app.working.get());
+    app.diff.clicked();
+    until("PR diff map", 100, || {
+        app.map_visible() && app.cancel.borrow().is_none()
+    });
+    if !app.notebook.is_visible() {
+        app.toggle_sidebar();
+    }
+    app.notebook.set_current_page(Some(0));
+    let find_input = || {
+        mapped_widget(app.notebook.upcast_ref(), &|entry: &gtk::Entry| {
+            entry.placeholder_text().as_deref() == Some("Describe a change to the selected code…")
+        })
+    };
+    until("show the review chat", 5, || find_input().is_some());
+    let frame = Instant::now();
+    until("lay out the open sidebar", 3, || {
+        frame.elapsed() >= Duration::from_millis(250)
+    });
+    let board = app.board.borrow().clone().unwrap();
+    let (number, current) = app.current_pr_revision().unwrap();
+    let viewport = board.scroll.vadjustment().value();
+    let mut stale = current.clone();
+    stale.base = "0".repeat(40);
+    app.review_base.replace(stale.base.clone());
+    let input = find_input().unwrap();
+    let ask = mapped_widget(app.notebook.upcast_ref(), &|button: &gtk::Button| {
+        button.label().as_deref() == Some("Ask")
+    })
+    .unwrap();
+    let draft = "Keep this question until I refresh.";
+    input.set_text(draft);
+    let notice = &app.refresh_notice;
+    app.check_pr_revision();
+    until("detect stale PR without a chat request", 30, || {
+        notice.popover.is_mapped()
+    });
+    let frame = Instant::now();
+    until("paint refresh notice", 3, || {
+        frame.elapsed() >= Duration::from_millis(350)
+    });
+    crate::widgets::capture_window(&app.window, &output.join("pr-update-available.png"));
+    let later = mapped_widget(notice.popover.upcast_ref(), &|button: &gtk::Button| {
+        button.label().as_deref() == Some("Refresh later")
+    })
+    .unwrap();
+    later.clicked();
+    until("dismiss refresh notice", 3, || !notice.popover.is_mapped());
+    assert_eq!(input.text(), draft);
+    assert!(app.map_visible());
+    assert!(Rc::ptr_eq(app.board.borrow().as_ref().unwrap(), &board));
+    assert_eq!(board.scroll.vadjustment().value(), viewport);
+    assert_eq!(
+        app.refresh_button.label().as_deref(),
+        Some("Refresh available")
+    );
+    ask.clicked();
+    until("finish checking the question's revision", 30, || {
+        !app.chatting.get()
+    });
+    let stale_message = || {
+        mapped_widget(app.notebook.upcast_ref(), &|label: &gtk::Label| {
+            label.text() == "Refresh this PR before using chat."
+        })
+    };
+    assert!(stale_message().is_some());
+    assert_eq!(
+        input.text(),
+        draft,
+        "Keep the unsent question on a stale review"
+    );
+    assert!(
+        !notice.popover.is_mapped(),
+        "A deferred notice stays dismissed"
+    );
+    app.observe_pr_revision(number, stale, current.clone());
+    assert!(
+        !notice.popover.is_mapped(),
+        "Do not repeat a deferred notice for the same update"
+    );
+    app.refresh_button.clicked();
+    until("reopen the deferred notice", 3, || {
+        notice.popover.is_mapped()
+    });
+    notice.now.clicked();
+    until("refresh the comparison", 45, || !app.refreshing.get());
+    assert_eq!(app.current_pr_revision(), Some((number, current)));
+    assert_eq!(app.refresh_button.label().as_deref(), Some("Refresh"));
+    assert_eq!(input.text(), draft);
+    assert!(stale_message().is_none());
+    let frame = Instant::now();
+    until("paint refreshed review", 3, || {
+        frame.elapsed() >= Duration::from_millis(350)
+    });
+    crate::widgets::capture_window(&app.window, &output.join("pr-review-refreshed.png"));
+}
+
+#[cfg(windows)]
+fn drag_code_past_viewport(
+    view: &gtk::TextView,
+    start: &gtk::TextIter,
+    selection: impl Fn() -> Option<crate::canvas::Selection>,
+) -> crate::canvas::Selection {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetCursorPos(x: i32, y: i32) -> i32;
+        fn mouse_event(flags: u32, dx: u32, dy: u32, data: u32, extra: usize);
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+    struct ReleaseMouse;
+    impl Drop for ReleaseMouse {
+        fn drop(&mut self) {
+            unsafe { mouse_event(4, 0, 0, 0, 0) };
+        }
+    }
+    let text_window = gtk::prelude::TextViewExt::window(view, gtk::TextWindowType::Text).unwrap();
+    let (_, left, top) = text_window.origin();
+    // GDK rebases its virtual desktop to (0, 0). Win32 uses the primary monitor.
+    let (screen_left, screen_top) = unsafe { (GetSystemMetrics(76), GetSystemMetrics(77)) };
+    let scale = view.scale_factor();
+    let line = view.iter_location(start);
+    let (x, y) = view.buffer_to_window_coords(
+        gtk::TextWindowType::Text,
+        line.x(),
+        line.y() + line.height() / 2,
+    );
+    let move_to = |x, y| {
+        assert_ne!(
+            unsafe {
+                SetCursorPos(
+                    screen_left + (left + x) * scale,
+                    screen_top + (top + y) * scale,
+                )
+            },
+            0
+        );
+    };
+    let wait_frame = || {
+        let frame = Instant::now();
+        until("process pointer events", 3, || {
+            frame.elapsed() >= Duration::from_millis(120)
+        });
+    };
+    let buffer = view.buffer().unwrap();
+    let bottom = text_window.height();
+    assert!((0..bottom).contains(&y), "start line must be visible");
+    let scroll = view.vadjustment().unwrap();
+    let original_top = scroll.value();
+    let last_visible = view
+        .line_at_y(view.visible_rect().y() + bottom - 1)
+        .0
+        .line();
+    move_to(x + 12, y);
+    unsafe { mouse_event(2, 0, 0, 0, 0) };
+    let held = ReleaseMouse;
+    wait_frame();
+    move_to(x + 80, bottom + 12);
+    until("drag past the original viewport", 5, || {
+        scroll.value() > original_top + 100.
+            && buffer.selection_bounds().is_some_and(|(first, last)| {
+                first.line() == start.line() && last.line() > last_visible + 5
+            })
+    });
+    drop(held);
+    wait_frame();
+    let selected = selection().expect("Long drag attaches to chat");
+    let stopped_at = scroll.value();
+    wait_frame();
+    assert_eq!(scroll.value(), stopped_at);
+    assert_eq!(selection().unwrap().text, selected.text);
+    scroll.set_value(original_top);
+    wait_frame();
+    assert_eq!(selection().unwrap().text, selected.text);
+    scroll.set_value(stopped_at);
+    wait_frame();
+    selected
 }

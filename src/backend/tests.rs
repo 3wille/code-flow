@@ -128,6 +128,7 @@ fn a_failed_middle_diagram_preserves_complete_diff_and_resumes_only_missing_work
             repo.resolve("HEAD^").unwrap(),
         );
         let review = Review {
+            base: merge.clone(),
             files: comparison_patches(&merge, &head, |a| repo.git(a), |_, _, _| {}).unwrap(),
             head,
             merge,

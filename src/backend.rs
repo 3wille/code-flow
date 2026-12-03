@@ -16,6 +16,7 @@ pub mod authored;
 pub mod discussions;
 pub mod pi;
 pub(crate) mod pinned_sources;
+pub(crate) mod review_edit;
 mod trace;
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -376,8 +377,45 @@ pub fn overview(root: &Path, branch: &str, number: Option<&str>) -> Result<Optio
 pub struct Review {
     pub merge: String,
     pub head: String,
+    pub base: String,
     pub files: Vec<FilePatch>,
     pub scope: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PrRevision {
+    pub head: String,
+    pub base: String,
+}
+
+impl PrRevision {
+    pub fn from_metadata(metadata: &Value) -> Option<Self> {
+        Some(Self {
+            head: metadata["headRefOid"].as_str()?.to_owned(),
+            base: metadata["baseRefOid"].as_str()?.to_owned(),
+        })
+    }
+
+    pub fn fetch(root: &Path, number: u64, cancel: Option<&AtomicBool>) -> Result<Self> {
+        let metadata = pr_refs(root, number, cancel)?;
+        Self::from_metadata(&metadata).ok_or("Missing PR branch revisions.".into())
+    }
+}
+
+fn pr_refs(root: &Path, number: u64, cancel: Option<&AtomicBool>) -> Result<Value> {
+    gh(
+        root,
+        &[
+            "pr",
+            "view",
+            &number.to_string(),
+            "--repo",
+            &repo_name(),
+            "--json",
+            "baseRefName,baseRefOid,headRefOid",
+        ],
+        cancel,
+    )
 }
 
 fn pr_snapshot(
@@ -427,19 +465,7 @@ pub fn build(
             .as_u64()
             .ok_or("Enter a numeric PR number.")?;
         progress(0, &format!("Checking PR #{number}…"), 0.);
-        let current = gh(
-            root,
-            &[
-                "pr",
-                "view",
-                &number.to_string(),
-                "--repo",
-                &repo_name(),
-                "--json",
-                "baseRefName,baseRefOid,headRefOid",
-            ],
-            Some(cancel),
-        )?;
+        let current = pr_refs(root, number, Some(cancel))?;
         pr_snapshot(&repo, number, metadata, &current, |message| {
             progress(0, message, 0.)
         })?
@@ -463,6 +489,7 @@ pub fn build(
     Ok(Review {
         merge,
         head,
+        base: base_sha,
         files,
         scope,
     })
@@ -601,9 +628,18 @@ pub fn export_authored_flows(number: u64, mode: authored::Mode) -> Result<Vec<u8
     let metadata = overview(&root, "", Some(&number.to_string()))?.ok_or("PR not found")?;
     let cancel = AtomicBool::new(false);
     let review = build(&root, "", "", Some(&metadata), &cancel, |_, _, _| {})?;
-    authored::generate(&root, &review, &cancel, &|event| {
-        if let authored::Progress::Status(status) = event { eprintln!("{status}"); }
-    }, &pi::Selection::default(), mode)
+    authored::generate(
+        &root,
+        &review,
+        &cancel,
+        &|event| {
+            if let authored::Progress::Status(status) = event {
+                eprintln!("{status}");
+            }
+        },
+        &pi::Selection::default(),
+        mode,
+    )
 }
 
 /// Headless PR export pins the same GitHub comparison as the desktop review.

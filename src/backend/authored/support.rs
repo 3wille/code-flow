@@ -274,6 +274,7 @@ fn only_evidenced_support_inherits_a_representative() {
     let files =
         crate::backend::comparison_patches(&merge, &head, |a| repo.git(a), |_, _, _| {}).unwrap();
     let review = Review {
+        base: merge.clone(),
         head,
         merge,
         files,

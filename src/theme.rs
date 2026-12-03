@@ -163,6 +163,7 @@ mod tests {
                 ("hunk_fg", &["hunk_bg"]),
                 ("hit_fg", &["hit_bg"]),
                 ("current_fg", &["current_bg"]),
+                ("flow_step_fg", &["flow_step_bg"]),
                 ("node", &["panel"]),
             ] {
                 for bg in backgrounds {

@@ -33,6 +33,8 @@
 @define-color cf_hit_fg #ffffff;
 @define-color cf_current_bg #d29922;
 @define-color cf_current_fg #0d1117;
+@define-color cf_flow_step_bg #deefff;
+@define-color cf_flow_step_fg #102a43;
 @define-color cf_connector #484f58;
 @define-color cf_node #9da7b3;
 @define-color cf_selection_bg #58a6ff;

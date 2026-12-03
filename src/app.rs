@@ -1,6 +1,10 @@
 use crate::{backend, canvas::Canvas, chat::Sidebar, widgets::*};
 #[cfg(test)]
 mod live;
+mod overview;
+mod refresh_notice;
+mod shell;
+mod sidebar_view;
 use gdk::{keys::constants as key, ModifierType};
 use glib::{clone, ControlFlow, Propagation};
 use gtk::prelude::*;
@@ -32,6 +36,7 @@ pub struct App {
     root: PathBuf,
     state_dir: PathBuf,
     refresh_button: gtk::Button,
+    refresh_notice: refresh_notice::RefreshNotice,
     refreshing: Cell<bool>,
     mode: gtk::ComboBoxText,
     selector: gtk::Stack,
@@ -65,6 +70,7 @@ pub struct App {
     selection: RefCell<Option<(String, Option<Value>)>>,
     authoring_pr: RefCell<Option<Value>>,
     head: RefCell<String>,
+    review_base: RefCell<String>,
     board: RefCell<Option<Rc<Canvas>>>,
     cancel: RefCell<Option<Arc<AtomicBool>>>,
     working: Cell<bool>,
@@ -83,140 +89,46 @@ impl App {
         let outer = vbox(8);
         outer.set_margin(10);
         window.add(&outer);
-        let bar = hbox(8);
-        outer.pack_start(&bar, false, false, 0);
-        let branch = entry("Search branches…");
-        branch
-            .set_icon_from_icon_name(gtk::EntryIconPosition::Secondary, Some("pan-down-symbolic"));
-        let menu = gtk::Popover::new(Some(&branch));
-        menu.set_modal(false);
-        menu.set_position(gtk::PositionType::Bottom);
-        let choices = gtk::ListBox::new();
-        let options_scroll = scroll(&choices);
-        options_scroll.set_size_request(520, 300);
-        menu.add(&options_scroll);
-        let base = entry("Base branch");
-        let pr = entry("PR number — press Enter");
-        let mode = gtk::ComboBoxText::new();
-        mode.append_text("Branch");
-        mode.append_text("Pull request");
-        mode.set_active(Some(0));
-        let selector = gtk::Stack::new();
-        selector.add_named(&branch, "branch");
-        selector.add_named(&pr, "pr");
-        bar.pack_start(&mode, false, false, 0);
-        bar.pack_start(&selector, true, true, 0);
-        let home = button("Home");
-        home.set_tooltip_text(Some("Back to recent reviews"));
-        let refresh = button("Refresh");
-        refresh.set_tooltip_text(Some("Fetch branches from the remote"));
-        let toggle = button("Sidebar");
-        let shortcuts = button("?");
-        for item in [&home, &refresh, &toggle, &shortcuts] {
-            bar.pack_start(item, false, false, 0);
-        }
-        let status = label("Loading branches…", &["muted"]);
-        status.set_selectable(true);
-        let status_row = hbox(8);
-        status_row.pack_start(&status, true, true, 0);
-        let stop_tracing = button("Stop remaining diagrams");
-        stop_tracing.set_no_show_all(true);
-        status_row.pack_start(&stop_tracing, false, false, 0);
-        status_row.pack_end(&appearance.toggle(|| {}), false, false, 0);
-        status.set_ellipsize(pango::EllipsizeMode::End);
-        outer.pack_start(&status_row, false, false, 0);
-        let actions = hbox(12);
-        let flows = button("Review by flow");
-        let diagrams = button("Generate diagrams");
-        diagrams.set_tooltip_text(Some("Generate source-verified diagrams for all flows"));
-        crate::theme::style(&flows, "primary");
-        flows.set_can_default(true);
-        let diff = button("Open diff map");
-        diff.set_can_default(true);
-        let use_pi = gtk::CheckButton::with_label("Use Pi");
-        use_pi.set_active(true);
-        use_pi.set_tooltip_text(Some(
-            "Author flows with your configured Pi model. Clear for deterministic rules.",
-        ));
-        let github =
-            gtk::LinkButton::with_label("https://github.com/plancraft/plancraft", "View on GitHub");
-        actions.pack_start(&flows, false, false, 0);
-        actions.pack_start(&diagrams, false, false, 0);
-        actions.pack_start(&diff, false, false, 0);
-        actions.pack_start(&use_pi, false, false, 0);
-        let pi_options = hbox(6);
-        let pi_model = gtk::ComboBoxText::new();
-        let pi_thinking = gtk::ComboBoxText::new();
-        let saved_pi = backend::pi::Selection::load(&state_dir).unwrap_or_else(|error| {
-            eprintln!("Could not read flow Pi defaults: {error}");
-            Default::default()
-        });
-        let settings = backend::pi::settings().unwrap_or_default();
-        let provider = backend::str_field(&settings, "defaultProvider");
-        let model = backend::str_field(&settings, "defaultModel");
-        let default_model = if model.is_empty() {
-            "Pi default model".into()
-        } else if provider.is_empty() {
-            format!("{model} (Pi default)")
-        } else {
-            format!("{provider}/{model} (Pi default)")
-        };
-        pi_model.append(Some(""), &default_model);
-        pi_model.set_active(Some(0));
-        if let Some(model) = &saved_pi.model {
-            pi_model.append(Some(model), model);
-            pi_model.set_active_id(Some(model));
-        }
-        pi_model.set_tooltip_text(Some("Model for flow generation only"));
-        let effort = settings["modelThinkingLevels"][format!("{provider}/{model}")]
-            .as_str()
-            .or(settings["defaultThinkingLevel"].as_str());
-        let default_thinking = effort.map_or_else(
-            || "Pi default thinking".into(),
-            |effort| format!("{effort} (Pi default)"),
-        );
-        pi_thinking.append(Some(""), &default_thinking);
-        for level in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
-            pi_thinking.append(Some(level), level);
-        }
-        pi_thinking.set_active(Some(0));
-        if let Some(thinking) = &saved_pi.thinking {
-            pi_thinking.set_active_id(Some(thinking));
-        }
-        pi_thinking.set_tooltip_text(Some("Thinking level for flow generation only"));
-        pi_options.pack_start(&pi_model, false, false, 0);
-        pi_options.pack_start(&pi_thinking, false, false, 0);
-        let save_pi = button("Set as default");
-        save_pi.set_tooltip_text(Some(
-            "Save these choices for future flow reviews in this repository",
-        ));
-        pi_options.pack_start(&save_pi, false, false, 0);
-        // The action row is shown selectively; GTK does not show its children
-        // when only the containing box is made visible.
-        pi_model.show();
-        pi_thinking.show();
-        save_pi.show();
-        actions.pack_start(&pi_options, false, false, 0);
-        actions.pack_start(&github, false, false, 0);
-        actions.set_no_show_all(true);
-        outer.pack_start(&actions, false, false, 0);
-        let overview = hbox(24);
-        let views = gtk::Stack::new();
-        views.add_named(&scroll(&overview), "overview");
-        let progress = Progress::new();
-        views.add_named(&progress.widget, "loading");
-        let notebook = gtk::Notebook::new();
-        crate::theme::style(&notebook, "review-sidebar");
-        let split = gtk::Paned::new(gtk::Orientation::Horizontal);
-        split.pack1(&views, true, false);
-        split.pack2(&notebook, false, false);
-        split.set_position(950);
-        outer.pack_start(&split, true, true, 0);
+        let shell::Header {
+            mode,
+            selector,
+            branch,
+            pr,
+            base,
+            menu,
+            choices,
+            home,
+            refresh,
+            toggle,
+            shortcuts,
+            status,
+            stop_tracing,
+        } = shell::Header::new(&outer, &appearance);
+        let shell::Actions {
+            actions,
+            flows,
+            diagrams,
+            diff,
+            use_pi,
+            github,
+            pi_options,
+            pi_model,
+            pi_thinking,
+            save_pi,
+            saved_pi,
+        } = shell::Actions::new(&outer, &state_dir);
+        let shell::Panes {
+            overview,
+            views,
+            progress,
+            notebook,
+        } = shell::Panes::new(&outer);
         let app = Rc::new(Self {
             window,
             root,
             state_dir,
             refresh_button: refresh.clone(),
+            refresh_notice: refresh_notice::RefreshNotice::new(&refresh),
             refreshing: Cell::new(false),
             mode,
             selector,
@@ -250,13 +162,13 @@ impl App {
             selection: Default::default(),
             authoring_pr: Default::default(),
             head: Default::default(),
+            review_base: Default::default(),
             board: Default::default(),
             cancel: Default::default(),
             working: false.into(),
             chatting: false.into(),
             closed: false.into(),
         });
-        let weak = Rc::downgrade(&app);
         save_pi.connect_clicked(clone!(@weak app => move |_| {
             match app.pi_selection().save(&app.state_dir) {
                 Ok(()) => app.status.set_text("Saved Pi defaults for future flow reviews."),
@@ -282,35 +194,20 @@ impl App {
                 )),
             }
         });
-        let weak_busy = weak.clone();
-        let sidebar = Sidebar::new(
-            app.root.clone(),
-            move || {
-                weak.upgrade()
-                    .ok_or_else(|| "Review closed.".to_string())?
-                    .context()
-            },
-            move |busy| {
-                if let Some(app) = weak_busy.upgrade() {
-                    app.chatting.set(busy);
-                    app.sync_busy();
-                }
-            },
-        );
-        let files = scroll(&app.file_list);
-        files.set_size_request(320, -1);
-        for (page, title) in [
-            (sidebar.chat.upcast_ref::<gtk::Widget>(), "Chat"),
-            (files.upcast_ref(), "Files"),
-            (sidebar.conversations.upcast_ref(), "Conversations"),
-            (sidebar.notes.upcast_ref(), "Notes"),
-        ] {
-            app.notebook
-                .append_page(page, Some(&gtk::Label::new(Some(title))));
-        }
-        let _ = app.sidebar.set(sidebar);
-        refresh.connect_clicked(clone!(@weak app => move |_| app.refresh(true)));
+        app.mount_sidebar();
+        refresh.connect_clicked(clone!(@weak app => move |_| {
+            if !app.refresh_notice.show_pending() {
+                app.refresh(true);
+            }
+        }));
+        app.refresh_notice
+            .now
+            .connect_clicked(clone!(@weak app => move |_| app.refresh(true)));
         toggle.connect_clicked(clone!(@weak app => move |_| app.toggle_sidebar()));
+        app.notebook
+            .connect_visible_notify(clone!(@weak toggle => move |sidebar| {
+                shell::show_sidebar_toggle(&toggle, sidebar.is_visible());
+            }));
         shortcuts.connect_clicked(clone!(@weak app => move |_| app.show_help()));
         app.connect();
         app
@@ -407,7 +304,7 @@ impl App {
         self.recent_panel();
         self.refresh(false);
         self.window.show_all();
-        if self.state_dir.join("sidebar-hidden").exists() {
+        if !self.state_dir.join("sidebar-shown").exists() {
             self.notebook.hide();
         }
         if !self.state_dir.join("help-seen").exists() {
@@ -415,6 +312,7 @@ impl App {
             glib::idle_add_local_once(clone!(@weak app => move || app.show_help()));
         }
         eprintln!("Review clone: {}", self.root.display());
+        self.watch_pr_revision();
     }
 
     fn error(&self, error: String) {
@@ -439,11 +337,11 @@ impl App {
     fn toggle_sidebar(&self) {
         let hidden = self.notebook.is_visible();
         self.notebook.set_visible(!hidden);
-        let path = self.state_dir.join("sidebar-hidden");
+        let path = self.state_dir.join("sidebar-shown");
         if let Err(e) = if hidden {
-            fs::write(path, [])
-        } else {
             fs::remove_file(path)
+        } else {
+            fs::write(path, [])
         } {
             if e.kind() != io::ErrorKind::NotFound {
                 self.error(e.to_string());
@@ -506,7 +404,12 @@ impl App {
                 board.navigate_step(matches!(keyval, key::j | key::J));
                 return true;
             }
-            key::v | key::V if board.shows_box_graph() || board.active_file().is_some() => {
+            key::v | key::V
+                if board.shows_box_graph()
+                    || board.active_file().is_some()
+                    || board.has_evidence_selection()
+                    || board.has_evidence_focus() =>
+            {
                 board.toggle_viewed();
                 return true;
             }
@@ -530,6 +433,9 @@ impl App {
         self.selector.set_sensitive(!busy);
         self.home.set_sensitive(!busy);
         self.refresh_button
+            .set_sensitive(!busy && !self.refreshing.get());
+        self.refresh_notice
+            .now
             .set_sensitive(!busy && !self.refreshing.get());
         self.actions.set_sensitive(!busy);
         self.diff
@@ -581,12 +487,19 @@ impl App {
         if self.refreshing.replace(true) {
             return;
         }
+        self.refresh_notice.hide();
         self.refresh_button
             .set_label(if fetch { "Refreshing…" } else { "Loading…" });
         self.sync_busy();
         if fetch && self.map_visible() {
             if let Some(board) = self.board.borrow().clone() {
                 self.refresh_map(board);
+                return;
+            }
+        }
+        if fetch {
+            if let Some((number, _)) = self.current_pr_revision() {
+                self.refresh_pr_overview(number);
                 return;
             }
         }
@@ -601,7 +514,7 @@ impl App {
                 return;
             };
             app.refreshing.set(false);
-            app.refresh_button.set_label("Refresh");
+            app.update_refresh_label();
             app.sync_busy();
             match result {
                 Ok((branches, base)) => {
@@ -675,7 +588,7 @@ impl App {
             }
             app.authoring_pr.take();
             app.refreshing.set(false);
-            app.refresh_button.set_label("Refresh");
+            app.update_refresh_label();
             app.sync_busy();
             if !same_board() {
                 return;
@@ -683,6 +596,9 @@ impl App {
             match prepared {
                 Ok((branch, metadata, review)) => {
                     app.selection.replace(Some((branch, metadata)));
+                    app.review_base.replace(review.base.clone());
+                    app.clear_refresh_notice();
+                    app.side().revision_refreshed();
                     if *app.head.borrow() == review.head && board.merge == review.merge {
                         app.status.set_text(&format!(
                             "{heading} up to date · {} files · {}",
@@ -757,6 +673,8 @@ impl App {
         self.views.set_visible_child_name("overview");
         self.authoring_pr.take();
         self.head.take();
+        self.review_base.take();
+        self.clear_refresh_notice();
         if let Some(board) = self.board.take() {
             board.cancel_render();
             self.views.remove(&board.widget);
@@ -781,227 +699,6 @@ impl App {
         self.refresh_files();
         self.status
             .set_text("Select a branch or PR to load its overview.");
-    }
-
-    fn recent_panel(self: &Rc<Self>) {
-        clear(&self.overview);
-        let panel = vbox(8);
-        panel.set_margin(24);
-        panel.set_halign(gtk::Align::Center);
-        panel.set_valign(gtk::Align::Start);
-        self.overview.pack_start(&panel, true, true, 0);
-        let items = read_recent(&self.state_dir).unwrap_or_else(|e| {
-            self.error(format!("Could not read recent selections: {e}"));
-            Vec::new()
-        });
-        if !items.is_empty() {
-            panel.pack_start(&label("Recent reviews", &[]), false, false, 0);
-            for item in items {
-                let is_pr = item.mode == "pr";
-                let button = button(&format!(
-                    "{} · {}",
-                    if is_pr { "Pr" } else { "Branch" },
-                    item.title
-                ));
-                let app = self;
-                button.connect_clicked(clone!(@weak app => move |_| {
-                    app.mode.set_active(Some(if is_pr {1} else {0}));
-                    (if is_pr {&app.pr} else {&app.branch}).set_text(&item.value);
-                    app.load();
-                }));
-                panel.pack_start(&button, false, false, 0);
-            }
-        }
-        panel.show_all();
-    }
-
-    fn remember(&self, entry: Recent) {
-        if let Err(e) = remember_recent(&self.state_dir, entry) {
-            self.error(format!("Could not save recent reviews: {e}"));
-        }
-    }
-
-    fn show_overview(self: &Rc<Self>) {
-        let selection = self.selection.borrow();
-        let Some((branch, metadata)) = selection.as_ref() else {
-            return;
-        };
-        let number = metadata.as_ref().and_then(|p| p["number"].as_u64());
-        if let Err(e) = self.side().configure(number) {
-            self.error(e);
-            return;
-        }
-        if self.notebook.current_page() == Some(2) {
-            self.side().load_conversations();
-        }
-        self.views.set_visible_child_name("overview");
-        self.refresh_button
-            .set_tooltip_text(Some("Fetch branches from the remote"));
-        self.diff.set_label("Open diff map");
-        self.home.show();
-        clear(&self.overview);
-        self.refresh_files();
-        let panel = vbox(14);
-        panel.set_margin(16);
-        panel.set_size_request(700, -1);
-        panel.set_valign(gtk::Align::Start);
-        crate::theme::style(&panel, "overview-card");
-        self.overview.pack_start(&panel, true, true, 0);
-        let add = |text: &str, classes: &[&str]| {
-            let widget = label(text, classes);
-            widget.set_selectable(true);
-            widget.set_line_wrap(true);
-            widget.set_max_width_chars(85);
-            if classes.contains(&"badge") {
-                widget.set_halign(gtk::Align::Start);
-            }
-            panel.pack_start(&widget, false, false, 0);
-        };
-        if let Some(pr) = metadata {
-            let field = |name: &str| pr[name].as_str().unwrap_or_default();
-            let num = number.unwrap_or_default();
-            self.remember(Recent {
-                mode: "pr".into(),
-                value: num.to_string(),
-                title: field("title").into(),
-            });
-            add(&format!("PULL REQUEST  #{num}"), &["eyebrow"]);
-            add(field("title"), &["review-title"]);
-            let state = match field("state") {
-                "OPEN" if pr["isDraft"] == true => "Draft",
-                "OPEN" => "Open",
-                "CLOSED" => "Closed",
-                "MERGED" => "Merged",
-                s => s,
-            };
-            let decision = match field("reviewDecision") {
-                "APPROVED" => "Approved",
-                "CHANGES_REQUESTED" => "Changes requested",
-                "REVIEW_REQUIRED" => "Review required",
-                _ => "No review decision",
-            };
-            add(
-                &format!("{state} · {decision}"),
-                &[
-                    "badge",
-                    if decision == "Changes requested" {
-                        "attention"
-                    } else {
-                        "neutral"
-                    },
-                ],
-            );
-            add(
-                &format!("{}  →  {}", field("headRefName"), field("baseRefName")),
-                &["muted"],
-            );
-            let checks = backend::checks_summary(&pr["statusCheckRollup"]);
-            add(
-                &checks,
-                &[
-                    "badge",
-                    if checks == "Checks: no failures" {
-                        "good"
-                    } else {
-                        "neutral"
-                    },
-                ],
-            );
-            if let Some(count) = pr["changedFiles"].as_u64() {
-                let stats = hbox(24);
-                crate::theme::style(&stats, "stats");
-                for (text, class) in [
-                    (format!("{count} changed files"), "stat-files"),
-                    (
-                        format!("+{} added", grouped(pr["additions"].as_u64().unwrap_or(0))),
-                        "stat-added",
-                    ),
-                    (
-                        format!(
-                            "−{} removed",
-                            grouped(pr["deletions"].as_u64().unwrap_or(0))
-                        ),
-                        "stat-removed",
-                    ),
-                ] {
-                    let widget = label(&text, &[class]);
-                    widget.set_selectable(true);
-                    stats.pack_start(&widget, false, false, 0);
-                }
-                panel.pack_start(&stats, false, false, 0);
-            }
-            add("PURPOSE", &["section-title"]);
-            add(&backend::purpose_excerpt(field("body")), &["purpose"]);
-            add(
-                "From the PR description · Full details and discussion on GitHub",
-                &["muted"],
-            );
-            self.github.set_uri(field("url"));
-        } else {
-            self.remember(Recent {
-                mode: "branch".into(),
-                value: branch.clone(),
-                title: branch.clone(),
-            });
-            add(branch, &[]);
-            add("No pull request found for this branch.", &[]);
-            add("Compare with", &[]);
-            if let Some(parent) = self
-                .base
-                .parent()
-                .and_then(|w| w.downcast::<gtk::Container>().ok())
-            {
-                parent.remove(&self.base);
-            }
-            panel.pack_start(&self.base, false, false, 0);
-        }
-        self.status
-            .set_text("Overview · Details and discussion on GitHub.");
-        self.actions.show();
-        self.diff.show();
-        self.flows.set_visible(metadata.is_some());
-        self.diagrams.hide();
-        self.use_pi.set_visible(metadata.is_some());
-        self.pi_options.set_visible(metadata.is_some());
-        self.github.set_visible(metadata.is_some());
-        self.overview.show_all();
-        let primary = if metadata.is_some() {
-            self.diff.style_context().remove_class("primary");
-            &self.flows
-        } else {
-            crate::theme::style(&self.diff, "primary");
-            &self.diff
-        };
-        self.window.set_default(Some(primary));
-        primary.grab_focus();
-    }
-
-    fn refresh_files(&self) {
-        clear(&self.file_list);
-        let board = self.board.borrow();
-        if let Some(board) = board.as_ref().filter(|_| self.map_visible()) {
-            let mut files = board.files().iter().enumerate().collect::<Vec<_>>();
-            files.sort_by(|(_, a), (_, b)| a.path.cmp(&b.path));
-            for (index, file) in files {
-                let path = file.path.clone();
-                let name = label(&format!("{} {path}", board.file_review_marker(index)), &[]);
-                name.set_ellipsize(pango::EllipsizeMode::Middle);
-                let btn = gtk::Button::new();
-                crate::theme::style(&btn, "file-row");
-                btn.set_tooltip_text(Some(&path));
-                btn.add(&name);
-                btn.connect_clicked(clone!(@weak board => move |_| board.jump_to_file(&path)));
-                self.file_list.pack_start(&btn, false, false, 0);
-            }
-        } else {
-            self.file_list.pack_start(
-                &gtk::Label::new(Some("Open the diff map to browse files.")),
-                false,
-                false,
-                8,
-            );
-        }
-        self.file_list.show_all();
     }
 
     fn pi_selection(&self) -> backend::pi::Selection {
@@ -1304,6 +1001,7 @@ impl App {
         let can_generate_diagrams = board.is_authored() && !board.has_diagrams();
         let head = review.head.clone();
         let merge = review.merge.clone();
+        let base = review.base.clone();
         let diagrams = board.has_diagrams();
         board.render_incrementally(
             clone!(@weak app => move |count,total,path| {
@@ -1314,6 +1012,7 @@ impl App {
             clone!(@weak app => move || {
                 if app.cancelled() || app.closed.get() { return; }
                 app.head.replace(head.clone());
+                app.review_base.replace(base.clone());
                 app.views.set_visible_child_name("map");
                 app.refresh_files();
                 app.refresh_button.set_tooltip_text(Some("Reload this comparison from Git"));
@@ -1389,16 +1088,28 @@ impl App {
         let selection = board.and_then(|b| b.selection());
         let file = board.and_then(|b| match &selection {
             Some(s) => b.files().iter().find(|f| f.path == s.path),
-            None if self.map_visible() => b.active_file(),
+            None if self.map_visible() => b.chat_file(),
             None => None,
         });
         let selected = selection.as_ref().map_or("", |s| s.text.as_str());
         let (text, truncated) = bounded(selected, 12000);
         let (diff, diff_truncated) = bounded(file.map_or("", |f| &f.patch), 50000);
+        let base = if displayed {
+            self.review_base.borrow().clone()
+        } else {
+            self.pinned
+                .borrow()
+                .as_ref()
+                .map(|review| review.base.clone())
+                .unwrap_or_default()
+        };
         Ok(json!({
             "pr":pr["number"],"url":pr["url"],"title":pr["title"],"head":head,
+            "base":base,
             "description":bounded(pr["body"].as_str().unwrap_or(""),12000).0,
             "file":file.map(|f| &f.path),"diff":file.map(|_| diff),"diff_truncated":diff_truncated,
+            "focused_line":board.and_then(|board| board.chat_source_line()),
+            "focused_excerpt":board.and_then(|board| board.chat_excerpt()),
             "selection":text,"selection_truncated":truncated,
             "selection_diff_rows":selection.as_ref().map(|s| [s.first,s.last]),
         }))

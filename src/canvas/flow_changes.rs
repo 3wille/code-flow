@@ -91,11 +91,33 @@ pub(super) struct EvidenceHunk {
     pub start: usize,
     pub caption: String,
     pub rows: Vec<Range<usize>>,
+    source_rows: Vec<(bool, usize)>,
     pub additions: usize,
     pub deletions: usize,
 }
 
 impl FileChanges {
+    pub fn evidence_review_rows(&self, patch: &PatchText) -> Vec<usize> {
+        let all = patch.review_rows();
+        let mut rows = BTreeSet::new();
+        for item in &self.evidence {
+            for &(base, line) in &item.source_rows {
+                if let Some((row, _)) = patch.source_row(line, base) {
+                    if all.binary_search(&row).is_ok() {
+                        rows.insert(row);
+                    }
+                }
+            }
+        }
+        // A metadata-only patch has one review item and no source coordinates.
+        if !self.evidence.is_empty() && patch.edited_lines(false).next().is_none()
+            && patch.edited_lines(true).next().is_none()
+        {
+            rows.extend(all);
+        }
+        rows.into_iter().collect()
+    }
+
     #[cfg(test)]
     pub fn text(&self, file: &FilePatch) -> String {
         self.ranges
@@ -159,6 +181,7 @@ impl FileChanges {
                     start: hunk.header.start,
                     caption: "File change".into(),
                     rows,
+                    source_rows: Vec::new(),
                     additions: 0,
                     deletions: 0,
                 });
@@ -170,6 +193,7 @@ impl FileChanges {
             start: hunk.bytes.start,
             caption: header.trim_end().into(),
             rows: Vec::new(),
+            source_rows: Vec::new(),
             additions: 0,
             deletions: 0,
         };
@@ -193,6 +217,7 @@ impl FileChanges {
                 self.direct_lines += 1;
             } else {
                 item.rows.push(range);
+                item.source_rows.push((base, *number));
                 item.additions += usize::from(!base);
                 item.deletions += usize::from(base);
             }
@@ -273,7 +298,16 @@ impl ChangeIndex {
                         base.then(|| files.iter().position(|f| f.old_path == node.file))
                             .flatten()
                     }) {
-                        direct[group].insert((file, base, anchor.line));
+                        let patch = &patches[file];
+                        if let Some(rows) = super::behavior_inspector::BehaviorInspector::anchor_rows(patch, anchor.line, base) {
+                            for &row in patch.review_rows().iter().filter(|row| rows.contains(*row)) {
+                                for side in [true, false] {
+                                    if let Some(line) = patch.source_line(row, side) {
+                                        direct[group].insert((file, side, line));
+                                    }
+                                }
+                            }
+                        }
                     }
                     mark(&node.file, base, Some(anchor.line));
                     for related in &anchor.related {
@@ -447,18 +481,27 @@ mod tests {
                 .map(|r| &raw[r.clone()])
                 .collect::<String>()
         };
-        assert_eq!(balance[1].direct_lines, 1);
+        assert_eq!(balance[1].direct_lines, 2);
         assert_eq!(
             drawn_rows(&balance[1]),
-            "-old()\n-oldFallback()\n+fallback()\n"
+            "-oldFallback()\n+fallback()\n"
         );
-        assert_eq!(modal[1].direct_lines, 1); // old path on the base side of a rename
-        assert_eq!(drawn_rows(&modal[1]), "+showModal()\n");
+        assert_eq!(modal[1].direct_lines, 2); // both sides of the replacement, through the old path
+        assert_eq!(drawn_rows(&modal[1]), "");
         assert_eq!(
             drawn_rows(&modal[0]),
             "+\"ItalianDiscountPreviewModal.back\": \"Back\"\n"
         );
         assert_eq!(drawn_rows(&modal[2]), "old mode 100644\nnew mode 100755\n");
+        let review_rows = |entry: &FileChanges| {
+            let patch = &patches[entry.file];
+            entry.evidence_review_rows(patch).into_iter()
+                .map(|row| (patch.source_line(row, true), patch.source_line(row, false)))
+                .collect::<Vec<_>>()
+        };
+        assert!(review_rows(&modal[1]).is_empty());
+        assert_eq!(review_rows(&balance[1]), [(Some(80), None), (None, Some(80))]);
+        assert_eq!(review_rows(&modal[2]), [(None, None)]);
         for group in &result.groups {
             let mapped: usize = group
                 .files
