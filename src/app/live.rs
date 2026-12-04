@@ -267,7 +267,7 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     .unwrap();
     assert_eq!(
         approve.tooltip_text().as_deref(),
-        Some("Approve this box or undo approval (Space or V)")
+        Some("Approve this box and go to the next review item")
     );
     let press = |key: gdk::keys::Key, modifiers: ModifierType| {
         use glib::translate::{IntoGlib, ToGlibPtr};
@@ -441,7 +441,31 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     assert_eq!(approve.label().as_deref(), Some("Approve box"));
     assert_progress("3 boxes left", "0/3", 0.);
     approve.clicked();
+    assert_eq!(
+        action().text().as_str(),
+        "Check which VAT type the document uses."
+    );
+    assert_progress("2 boxes left", "1/3", 1. / 3.);
+    wait_frame();
+    crate::widgets::capture_window(&app.window, &output.join("approved-and-advanced.png"));
+    map_back.clicked();
+    assert_eq!(action().text().as_str(), first);
     assert_eq!(approve.label().as_deref(), Some("✓ Box approved"));
+    approve.clicked();
+    assert_eq!(action().text().as_str(), first);
+    assert_progress("3 boxes left", "0/3", 0.);
+    let map_approve = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::CheckButton| {
+        button.accessible().and_then(|item| item.name()).as_deref()
+            == Some("Approve box: Show the discount hint")
+    })
+    .unwrap();
+    map_approve.clicked();
+    assert!(map_approve.is_active());
+    assert_eq!(
+        action().text().as_str(),
+        "Check which VAT type the document uses."
+    );
+    assert_progress("2 boxes left", "1/3", 1. / 3.);
     let viewed = mapped_widget(board.widget.upcast_ref(), &|b: &gtk::Button| {
         b.tooltip_text().as_deref() == Some("Mark all changes in this file as viewed")
     })
@@ -506,7 +530,9 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         .reveals_child());
     crate::widgets::capture_window(&app.window, &output.join("flow-reviewed.png"));
     assert_flow_position("Flow 1 of 2");
-    for file in [files[4], files[6], files[5]] {
+    review_file(files[4]);
+    assert!(press(key::space, ModifierType::empty()));
+    for file in [files[6], files[5]] {
         mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
             button.label().as_deref() == Some("Next file →")
         })
