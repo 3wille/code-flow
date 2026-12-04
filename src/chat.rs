@@ -1,4 +1,4 @@
-//! GTK sidebar panels. GitHub and Pi run on workers, and only the GTK thread
+//! GTK sidebar panels. GitHub and the review agent run on workers, and only the GTK thread
 //! touches widgets or changes which review is active.
 mod conversations;
 mod markdown;
@@ -75,7 +75,7 @@ impl Sidebar {
         self.assistant.cancel.store(true, Ordering::Relaxed);
         if let Some(worker) = self.assistant.worker.borrow_mut().take() {
             if worker.join().is_err() {
-                eprintln!("Pi worker stopped unexpectedly.");
+                eprintln!("Review chat worker stopped unexpectedly.");
             }
         }
         self.threads.stop();
@@ -135,6 +135,14 @@ impl Card {
 }
 
 fn runtime_text(info: &Value) -> String {
+    if info["engine"] == "acp" {
+        return ["model", "effort"]
+            .iter()
+            .filter_map(|key| info[key].as_str().filter(|s| !s.is_empty()))
+            .fold("Codex ACP".to_owned(), |label, value| {
+                format!("{label} · {value}")
+            });
+    }
     let model = ["provider", "model"]
         .iter()
         .filter_map(|key| info[key].as_str().filter(|s| !s.is_empty()))
@@ -154,6 +162,17 @@ fn runtime_text(info: &Value) -> String {
 
 fn copy_text(text: &str) {
     gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(&display_text(text));
+}
+
+fn reveal_reply_start(
+    scroll: &gtk::ScrolledWindow,
+    messages: &gtk::Box,
+    reply: &gtk::Box,
+) -> Option<f64> {
+    let (_, top) = reply.translate_coordinates(messages, 0, 0)?;
+    let adjustment = scroll.vadjustment();
+    adjustment.set_value((f64::from(top) - 6.).max(adjustment.lower()));
+    Some(adjustment.value())
 }
 
 struct Chat {
@@ -193,7 +212,7 @@ impl Chat {
         panel.set_margin(12);
         panel.set_size_request(390, -1);
         let heading = hbox(8);
-        heading.pack_start(&label("Pi review chat", &[]), true, true, 0);
+        heading.pack_start(&label("Review chat · Codex ACP", &[]), true, true, 0);
         let copy = button("Copy chat");
         copy.set_tooltip_text(Some("Copy this chat as plain text"));
         heading.pack_end(&copy, false, false, 0);
@@ -456,7 +475,7 @@ impl Chat {
         self.set_busy(true);
         self.model.set_text(MODEL_HINT);
         self.model.set_tooltip_text(None);
-        self.status.set_text("Connecting to Pi…");
+        self.status.set_text("Connecting to Codex ACP…");
         self.reply.replace(None);
         self.cancel.store(false, Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -465,7 +484,7 @@ impl Chat {
         let request = context.clone();
         let q = question.clone();
         let worker = std::thread::spawn(move || {
-            pi::ask(&pr_scope(number), &root, &request, &q, &cancel, |e| {
+            pi::ask_acp(&pr_scope(number), &root, &request, &q, &cancel, |e| {
                 let _ = tx.send(e);
             })
         });
@@ -473,6 +492,8 @@ impl Chat {
         let weak = Rc::downgrade(self);
         let mut answer = String::new();
         let mut proposed_edit = None;
+        let last_reveal = Rc::new(Cell::new(None::<f64>));
+        let mut revealed = false;
         glib::timeout_add_local(Duration::from_millis(60), move || {
             let Some(obj) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -532,7 +553,7 @@ impl Chat {
                                 }
                             }
                             Err(e) => {
-                                eprintln!("Pi chat: {e}");
+                                eprintln!("Review chat: {e}");
                                 obj.status.set_text(&e);
                                 if obj.reply.borrow().is_some() {
                                     if !answer.is_empty() {
@@ -548,19 +569,27 @@ impl Chat {
                 }
             }
             if redraw {
-                let adjustment = obj.scroll.vadjustment();
-                let was_at_bottom =
-                    adjustment.value() + adjustment.page_size() >= adjustment.upper() - 40.;
                 if let Some(card) = obj.reply.borrow().as_ref() {
                     markdown::render(&card.content, &answer, &context);
+                    if !answer.trim().is_empty() && (!revealed || finished) {
+                        let last_reveal = last_reveal.clone();
+                        let reply = &card.widget;
+                        let scroll = &obj.scroll;
+                        let messages = &obj.messages;
+                        glib::idle_add_local_once(
+                            glib::clone!(@weak reply, @weak scroll, @weak messages => move || {
+                                let current = scroll.vadjustment().value();
+                                // Leave the viewport alone if the reviewer scrolled while reading.
+                                if last_reveal.get().is_none_or(|previous| (current - previous).abs() < 1.) {
+                                    last_reveal.set(reveal_reply_start(&scroll, &messages, &reply));
+                                }
+                            }),
+                        );
+                        revealed = true;
+                    }
                 }
                 if let Some(row) = obj.history.borrow_mut().last_mut() {
                     row["text"] = json!(answer);
-                }
-                if was_at_bottom {
-                    glib::idle_add_local_once(move || {
-                        adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.))
-                    });
                 }
             }
             if finished {
@@ -588,4 +617,55 @@ fn context_revision(context: &Value) -> Option<(u64, PrRevision)> {
         .filter(|value| !value.is_empty())?
         .to_owned();
     Some((number, PrRevision { head, base }))
+}
+
+#[test]
+#[ignore = "requires a visible desktop and an artifact directory"]
+fn reveal_starts_at_the_agent_reply_after_a_long_question() {
+    gtk::init().unwrap();
+    let _appearance = crate::theme::Appearance::new(true);
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.set_default_size(420, 400);
+    let messages = vbox(14);
+    let scroll = scroll(&messages);
+    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    window.add(&scroll);
+    let context = json!({});
+    Card::new(
+        &messages,
+        true,
+        "",
+        &"A long question.\n\n".repeat(36),
+        &context,
+    );
+    let reply = Card::new(
+        &messages,
+        false,
+        "",
+        &format!(
+            "**Start of the new reply.**\n\n{}",
+            "Supporting details.\n\n".repeat(36)
+        ),
+        &context,
+    );
+    window.show_all();
+    let wait_frame = || {
+        let frame = std::time::Instant::now();
+        while frame.elapsed() < Duration::from_millis(300) {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    };
+    wait_frame();
+    let adjustment = scroll.vadjustment();
+    adjustment.set_value(adjustment.lower());
+    let start = reveal_reply_start(&scroll, &messages, &reply.widget).unwrap();
+    let (_, reply_top) = reply.widget.translate_coordinates(&messages, 0, 0).unwrap();
+    assert!((f64::from(reply_top) - start - 6.).abs() < 1.);
+    assert!(start + adjustment.page_size() < adjustment.upper());
+    wait_frame();
+    let output = PathBuf::from(std::env::var_os("CODE_FLOW_BENCH_OUTPUT").unwrap());
+    std::fs::create_dir_all(&output).unwrap();
+    crate::widgets::capture_window(&window, &output.join("review-chat-reply-start.png"));
+    window.close();
 }

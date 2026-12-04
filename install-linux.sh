@@ -43,7 +43,7 @@ install -m 644 "$root/code-flow.svg" "${pending[1]}"
     echo '#!/usr/bin/env bash'
     printf 'export PATH=%q\n' "$PATH"
     printf 'export PI_CODING_AGENT_DIR=%q\n' "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
-    for setting in XDG_STATE_HOME XDG_DATA_HOME CODE_FLOW_REVIEW_ROOT CODE_FLOW_PROTECTED_ROOT CODE_FLOW_REPO CODE_FLOW_ROOT CODE_FLOW_WINDOW_TITLE CODE_FLOW_TYPESCRIPT; do
+    for setting in XDG_STATE_HOME XDG_DATA_HOME CODE_FLOW_REVIEW_ROOT CODE_FLOW_PROTECTED_ROOT CODE_FLOW_REPO CODE_FLOW_ROOT CODE_FLOW_WINDOW_TITLE CODE_FLOW_TYPESCRIPT CODE_FLOW_ACP_EXECUTABLE; do
         if [[ -n "${!setting:-}" ]]; then printf 'export %s=%q\n' "$setting" "${!setting}"; fi
     done
     printf 'exec %q "$@"\n' "$lib/code-flow"

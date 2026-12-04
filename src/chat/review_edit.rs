@@ -9,7 +9,8 @@ impl Chat {
         let cancel = self.cancel.clone();
         cancel.store(false, Ordering::Relaxed);
         self.set_busy(true);
-        self.status.set_text("Preparing a proposed edit with Pi…");
+        self.status
+            .set_text("Preparing a proposed edit with Codex ACP…");
         glib::MainContext::default().spawn_local(glib::clone!(@weak self as chat => async move {
             let result = gio::spawn_blocking(move || backend::review_edit::prepare(&root, &context, &request, &cancel)).await;
             chat.set_busy(false);

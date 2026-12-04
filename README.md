@@ -28,7 +28,7 @@ On macOS, install **Code Flow** in your Applications folder and open it from Fin
 open "$HOME/Applications/Code Flow.app"
 ```
 
-On Linux, run `./install-linux.sh` and choose **Code Flow** in the application menu. The installer adds `code-flow` to `~/.local/bin` and installs a desktop entry and icon. Both installers copy a release binary and capture the installing shell’s command search path and Pi settings directory. Install Zed’s `zed` command for source links and sign in to `pi` to use Ask Pi.
+On Linux, run `./install-linux.sh` and choose **Code Flow** in the application menu. The installer adds `code-flow` to `~/.local/bin` and installs a desktop entry and icon. Both installers copy a release binary and capture the installing shell’s command search path and Pi settings directory. Install Zed’s `zed` command for source links and sign in to Pi for map generation.
 
 ### Run Map + Code alongside the regular release
 
@@ -146,15 +146,15 @@ To teach Flowgen a stable business flow once, commit `.flowgen/review-rules.json
 
 Flowgen also reads committed `*.flow.json` under `flows/`, `.flowgen/`, and `.cursor/skills/flowgen/output/` at the reviewed head. It matches step files and optional `review.files` and uses the step's review purpose, displayed anchor text, or symbol. Local untracked diagram outputs are excluded so two reviewers see the same comparison.
 
-## Ask Pi and local state
+## Review chat and local state
 
-To turn a review note into a code change on your own open PR, select a step, file, or text in the changes pane. Type the request in Chat and press Enter or choose **Prepare edit**. Use **Revise in chat** for a follow-up, or choose **Push to PR** after checking the single-file diff. This editing conversation is separate from diagram generation and from the read-only **Ask** action. Code Flow checks that the PR still points to the reviewed commit before pushing and refreshes the map afterward. It uses your existing Pi settings, Git identity, and GitHub credentials. Test commands are not run by this action.
+The sidebar uses the Codex ACP adapter. Install it with `npm install -g @agentclientprotocol/codex-acp` or use the standalone executable from the [Codex ACP releases](https://github.com/agentclientprotocol/codex-acp/releases). Put the adapter on the desktop launcher's command search path or set `CODE_FLOW_ACP_EXECUTABLE` to the standalone executable before installing the launcher. Sign in with `codex login` if Codex is not already authenticated. Map generation still uses Pi and its existing settings.
 
-Each PR has a separate chat. Once Code Flow has checked out the reviewed commit, you can ask about the PR while Flowgen builds its diagram. After the map opens, selecting a file or diff rows attaches that context to your next question. Each message records the reviewed commit. The panel displays the configured model and effort, then the model that answered. Read-only tool access includes `read`, `grep`, `find` and `ls`. Pi reads the local checkout under your account’s filesystem permissions.
+Ask a question or request a change with **Send** or Enter. Code Flow sends the selected code and FlowGen explanation when available, along with recent turns for the same commit. The Codex session runs in read-only mode. An explicit edit request creates a single-file diff you can revise in chat. You can push a reviewed diff on your own open PR using **Push to PR**. Code Flow checks the remote commit before pushing and uses your existing Git identity and GitHub credentials.
 
-Code Flow reuses the existing notes, viewed markers, hidden discussions, recent selections and chat history under `$XDG_STATE_HOME/code-flow`, defaulting to `~/.local/state/code-flow`. A conversation lock protects each Pi session, and the checkout HEAD is checked before and after a response. Stop cancels a request. The deadline is 110 seconds. A per-session log under the system temporary directory’s `code-flow-logs` folder captures errors from desktop launches.
+Code Flow keeps chat history and review progress under `$XDG_STATE_HOME/code-flow`, defaulting to `~/.local/state/code-flow`. A lock protects each PR chat, and the checkout HEAD is checked before and after a response. **Stop** cancels a request. Each request has a 110-second deadline.
 
-The defaults work with the original installation. For another repository, set `CODE_FLOW_REPO` to its GitHub owner/name, `CODE_FLOW_REVIEW_ROOT` to a separate clone, and `CODE_FLOW_PROTECTED_ROOT` to the main source checkout. Set `PI_CODING_AGENT_DIR` before installing a desktop launcher when using a custom Pi profile.
+For another repository, set `CODE_FLOW_REPO` to its GitHub owner/name, `CODE_FLOW_REVIEW_ROOT` to a separate clone, and `CODE_FLOW_PROTECTED_ROOT` to the main source checkout. Set `PI_CODING_AGENT_DIR` before installing the desktop launcher if you use a custom Pi profile for FlowGen.
 
 ## Source-evidence flow viewer
 
