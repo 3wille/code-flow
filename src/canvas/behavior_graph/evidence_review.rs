@@ -4,7 +4,7 @@ use super::*;
 pub(in crate::canvas) struct EvidenceApproval {
     pub(super) file: usize,
     pub(super) rows: Rc<[usize]>,
-    pub(super) button: glib::WeakRef<gtk::CheckButton>,
+    pub(super) button: Option<glib::WeakRef<gtk::CheckButton>>,
     pub(super) card: glib::WeakRef<gtk::Box>,
 }
 
@@ -57,6 +57,42 @@ fn selects_a_range_and_toggles_individual_blocks() {
 }
 
 impl Canvas {
+    pub(in crate::canvas) fn focused_evidence_approved(&self) -> bool {
+        let Some((group, file)) = self.evidence_focus.get() else {
+            return false;
+        };
+        group == self.graph_group.get()
+            && self.evidence_approvals.borrow().iter().any(|card| {
+                card.file == file
+                    && !card.rows.is_empty()
+                    && card
+                        .rows
+                        .iter()
+                        .all(|row| self.review.approved.borrow()[file].contains(row))
+            })
+    }
+
+    pub(in crate::canvas) fn next_unapproved_evidence(&self) -> Option<usize> {
+        let cards = self.evidence_approvals.borrow();
+        let after = self
+            .evidence_focus
+            .get()
+            .filter(|(group, _)| *group == self.graph_group.get())
+            .and_then(|(_, file)| cards.iter().position(|card| card.file == file))
+            .map_or(0, |index| index + 1);
+        let approved = self.review.approved.borrow();
+        let (before, after) = cards.split_at(after);
+        after
+            .iter()
+            .chain(before)
+            .find(|card| {
+                card.rows
+                    .iter()
+                    .any(|row| !approved[card.file].contains(row))
+            })
+            .map(|card| card.file)
+    }
+
     pub(crate) fn has_evidence_focus(&self) -> bool {
         self.evidence_focus
             .get()
@@ -156,7 +192,7 @@ impl Canvas {
     pub(in crate::canvas) fn sync_evidence_approvals(&self) {
         let approved = self.review.approved.borrow();
         self.evidence_approvals.borrow_mut().retain(|control| {
-            let Some(button) = control.button.upgrade() else {
+            let Some(card) = control.card.upgrade() else {
                 return false;
             };
             let done = control
@@ -165,24 +201,24 @@ impl Canvas {
                 .filter(|row| approved[control.file].contains(row))
                 .count();
             let total = control.rows.len();
-            super::super::review_widgets::show_approval(&button, done == total);
-            button.set_tooltip_text(Some(&format!(
-                "{done} of {total} changes in this block approved"
-            )));
-            if let Some(card) = control.card.upgrade() {
-                let context = card.style_context();
-                for (class, active) in [
-                    ("behavior-approved", done == total),
-                    (
-                        "behavior-evidence-focused",
-                        self.evidence_focus.get() == Some((self.graph_group.get(), control.file)),
-                    ),
-                ] {
-                    if active {
-                        context.add_class(class);
-                    } else {
-                        context.remove_class(class);
-                    }
+            if let Some(button) = control.button.as_ref().and_then(glib::WeakRef::upgrade) {
+                super::super::review_widgets::show_approval(&button, done == total);
+                button.set_tooltip_text(Some(&format!(
+                    "{done} of {total} changes in this block approved"
+                )));
+            }
+            let context = card.style_context();
+            for (class, active) in [
+                ("behavior-approved", total > 0 && done == total),
+                (
+                    "behavior-evidence-focused",
+                    self.evidence_focus.get() == Some((self.graph_group.get(), control.file)),
+                ),
+            ] {
+                if active {
+                    context.add_class(class);
+                } else {
+                    context.remove_class(class);
                 }
             }
             true
