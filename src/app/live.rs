@@ -202,6 +202,7 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     toolbar_next().clicked();
     assert_flow_position("Flow 2 of 2");
     assert!(board.navigate_flow(false));
+    wait_frame();
     assert_flow_position("Flow 1 of 2");
     let footer_next = || {
         mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
@@ -275,11 +276,6 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         let event = event.downcast::<gdk::EventKey>().unwrap();
         app.shortcut(&event)
     };
-    let original = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
-        button.accessible().and_then(|item| item.name()).as_deref()
-            == Some("Select box: Show the discount hint")
-    })
-    .unwrap();
     let map_next = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
         button.label().as_deref() == Some("Next →")
     })
@@ -303,7 +299,31 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         action().text().as_str(),
         "Prepare the discount positions for the PDF."
     );
-    assert!(!map_next.is_sensitive());
+    assert!(map_next.is_sensitive());
+    assert_eq!(map_next.tooltip_text().as_deref(), Some("Next flow (→)"));
+    assert!(press(key::Right, ModifierType::empty()));
+    assert_flow_position("Flow 2 of 2");
+    assert_eq!(action().text().as_str(), "Show the completed preview.");
+    assert_eq!(
+        map_back.tooltip_text().as_deref(),
+        Some("Previous flow (←)")
+    );
+    wait_frame();
+    crate::widgets::capture_window(&app.window, &output.join("arrow-next-flow.png"));
+    assert!(press(key::Left, ModifierType::empty()));
+    assert_flow_position("Flow 1 of 2");
+    assert_eq!(
+        action().text().as_str(),
+        "Prepare the discount positions for the PDF."
+    );
+    map_next.clicked();
+    assert_flow_position("Flow 2 of 2");
+    map_back.clicked();
+    assert_flow_position("Flow 1 of 2");
+    assert_eq!(
+        action().text().as_str(),
+        "Prepare the discount positions for the PDF."
+    );
     assert!(press(key::Left, ModifierType::empty()));
     assert_eq!(
         action().text().as_str(),
@@ -315,6 +335,20 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     map_back.clicked();
     assert_eq!(action().text().as_str(), first);
     assert!(!map_back.is_sensitive());
+    assert!(press(key::Left, ModifierType::empty()));
+    assert_flow_position("Flow 1 of 2");
+    assert_eq!(action().text().as_str(), first);
+    assert!(press(key::Right, ModifierType::CONTROL_MASK));
+    assert_flow_position("Flow 2 of 2");
+    assert_eq!(action().text().as_str(), "Show the completed preview.");
+    assert!(press(key::Right, ModifierType::empty()));
+    assert_eq!(action().text().as_str(), "Check which document is open.");
+    assert!(!map_next.is_sensitive());
+    assert!(press(key::Right, ModifierType::empty()));
+    assert_flow_position("Flow 2 of 2");
+    assert!(press(key::Left, ModifierType::CONTROL_MASK));
+    assert_flow_position("Flow 1 of 2");
+    assert_eq!(action().text().as_str(), first);
     board.navigate_step(true);
     app.pr.grab_focus();
     assert_eq!(app.window.focused_widget(), Some(app.pr.clone().upcast()));
@@ -336,7 +370,12 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         "Check which VAT type the document uses."
     );
     assert!(next_box().is_none());
-    original.clicked();
+    mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+        button.accessible().and_then(|item| item.name()).as_deref()
+            == Some("Select box: Show the discount hint")
+    })
+    .unwrap()
+    .clicked();
     view.grab_focus();
     assert!(press(key::v, ModifierType::empty()));
     assert_eq!(approve.label().as_deref(), Some("Approve box"));

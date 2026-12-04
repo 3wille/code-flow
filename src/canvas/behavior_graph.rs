@@ -564,10 +564,26 @@ impl BehaviorGraph {
         self.step_position.set_text(&position);
         for (dir, b) in &self.box_keys {
             let nav = self.navigation.borrow();
-            let enabled = target
+            let within_flow = target
                 .map_or(nav.first, |(n, _)| nav.neighbor(n, dir))
                 .is_some();
-            b.set_sensitive(enabled);
+            let across_flows = !within_flow
+                && matches!(*dir, "left" | "right")
+                && c.adjacent_flow(*dir == "right", true).is_some();
+            b.set_sensitive(within_flow || across_flows);
+            match *dir {
+                "left" => b.set_tooltip_text(Some(if across_flows {
+                    "Previous flow (←)"
+                } else {
+                    "Previous box (←)"
+                })),
+                "right" => b.set_tooltip_text(Some(if across_flows {
+                    "Next flow (→)"
+                } else {
+                    "Next box (→)"
+                })),
+                _ => {}
+            }
         }
         for (forward, b) in &self.step_keys {
             b.set_sensitive(picked.is_some_and(|(a, len)| {
@@ -785,7 +801,33 @@ impl BehaviorGraph {
         };
         if let Some(n) = n {
             self.select_box(c, n);
+        } else if matches!(direction, "left" | "right") {
+            self.cross_flow_boundary(c, direction == "right");
         }
+    }
+
+    fn cross_flow_boundary(&self, c: &Rc<Canvas>, forward: bool) {
+        let Some(group) = c.adjacent_flow(forward, true) else {
+            return;
+        };
+        self.legacy_picker.set_active(Some(group as u32));
+        c.focus_map();
+        if forward {
+            return;
+        }
+        let Some(graph) = c.behavior() else { return };
+        let Some(last) = graph.navigation.borrow().last() else {
+            return;
+        };
+        graph.select_box(c, last);
+        c.after_layout(move |c| {
+            if let Some(graph) = c
+                .behavior()
+                .filter(|g| c.graph_group.get() == group && g.active_review_box() == Some(last))
+            {
+                graph.reveal(c, last);
+            }
+        });
     }
 
     pub(super) fn navigate_step(&self, c: &Rc<Canvas>, forward: bool) {
@@ -917,21 +959,36 @@ impl Canvas {
         });
         self.changes.focus.update(self, node, step);
     }
-    pub fn navigate_flow(&self, forward: bool) -> bool {
-        let Some(count) = self.flow.borrow().as_ref().map(|f| f.titles.len()) else {
-            return false;
-        };
+    fn adjacent_flow(&self, forward: bool, with_boxes: bool) -> Option<usize> {
+        let flow = self.flow.borrow();
+        let flow = flow.as_ref()?;
         let current = self.graph_group.get();
-        let next = if forward {
-            (current + 1).min(count - 1)
+        let mut candidates = flow.graphs.iter().enumerate().filter_map(|(index, graph)| {
+            let in_direction = if forward {
+                index > current
+            } else {
+                index < current
+            };
+            (in_direction && (!with_boxes || graph.is_some())).then_some(index)
+        });
+        if forward {
+            candidates.next()
         } else {
-            current.saturating_sub(1)
-        };
-        self.graph
-            .get()
-            .expect("canvas initialized")
-            .legacy_picker
-            .set_active(Some(next as u32));
+            candidates.next_back()
+        }
+    }
+
+    pub fn navigate_flow(&self, forward: bool) -> bool {
+        if !self.shows_flow() {
+            return false;
+        }
+        if let Some(next) = self.adjacent_flow(forward, false) {
+            self.graph
+                .get()
+                .expect("canvas initialized")
+                .legacy_picker
+                .set_active(Some(next as u32));
+        }
         true
     }
 
