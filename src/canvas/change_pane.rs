@@ -14,6 +14,7 @@ pub(super) struct ChangePane {
     files: gtk::FlowBox,
     text: gtk::TextView,
     _selection_drag: gtk::GestureDrag,
+    definition_click: gtk::GestureMultiPress,
     font: gtk::CssProvider,
     group: Cell<Option<usize>>,
     file_lines: RefCell<HashMap<usize, i32>>,
@@ -21,6 +22,7 @@ pub(super) struct ChangePane {
     raw_lines: RefCell<HashMap<(usize, usize), i32>>,
     source_lines: RefCell<HashMap<(usize, bool, usize), i32>>,
     temporary_source: Cell<Option<i32>>,
+    temporary_location: RefCell<Option<(String, bool, usize)>>,
 }
 
 impl ChangePane {
@@ -81,6 +83,20 @@ impl ChangePane {
         font_row.pack_start(&widgets::label("Code font size", &[]), true, true, 0);
         font_row.pack_end(&size_control, false, false, 0);
         settings.pack_start(&font_row, false, false, 0);
+        let shortcut = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        settings.pack_start(
+            &widgets::label(
+                &format!("{shortcut}-click a JS or TypeScript symbol to go to its definition."),
+                &["muted"],
+            ),
+            false,
+            false,
+            0,
+        );
         settings.show_all();
         let font = theme::provider(&format!("textview {{ font-size: {size}px; }}"));
         text.style_context()
@@ -143,6 +159,7 @@ impl ChangePane {
         let scroll = widgets::scroll(&text);
         scroll.set_overlay_scrolling(false);
         let selection_drag = super::code_selection::bind(&text);
+        let definition_click = super::definition_view::gesture(&text);
         widget.pack_start(&scroll, true, true, 0);
         widget.pack_end(&focus.footer, false, false, 0);
         for child in widget.children() {
@@ -156,6 +173,7 @@ impl ChangePane {
             files,
             text,
             _selection_drag: selection_drag,
+            definition_click,
             font,
             group: Cell::new(None),
             file_lines: RefCell::default(),
@@ -163,6 +181,7 @@ impl ChangePane {
             raw_lines: RefCell::default(),
             source_lines: RefCell::default(),
             temporary_source: Cell::new(None),
+            temporary_location: RefCell::default(),
         }
     }
 
@@ -235,6 +254,7 @@ impl ChangePane {
         }
         widgets::clear(&self.files);
         self.temporary_source.set(None);
+        self.temporary_location.take();
         for entry in &patch.files {
             let path = &c.files[entry.file].path;
             let name = path.rsplit('/').next().unwrap_or(path);
@@ -406,6 +426,7 @@ impl ChangePane {
         if let Some(row) = self.temporary_source.take() {
             buffer.delete(&mut buffer.iter_at_line(row), &mut buffer.end_iter());
         }
+        self.temporary_location.take();
     }
 
     pub fn apply_font(&self, text: &gtk::TextView) {
@@ -446,6 +467,11 @@ impl ChangePane {
             let text = format!("{} · line {}\n{}", node.file, anchor.line, source);
             buffer.insert(&mut buffer.end_iter(), &widgets::display_text(&text));
             self.temporary_source.set(Some(row));
+            self.temporary_location.replace(Some((
+                node.file.clone(),
+                anchor.side == "base",
+                anchor.line,
+            )));
             row + 1
         });
         let start = buffer.iter_at_line(row);
@@ -467,6 +493,55 @@ impl ChangePane {
         if let Some(mark) = buffer.get_insert() {
             self.text.scroll_to_mark(&mark, 0., true, 0.15, 0.25);
         }
+    }
+
+    pub fn bind_definition(&self, c: &std::rc::Rc<Canvas>, head: &str) {
+        let weak = std::rc::Rc::downgrade(c);
+        super::definition_view::bind(
+            &self.definition_click,
+            &self.text,
+            head.to_owned(),
+            move |at| {
+                let c = weak.upgrade()?;
+                c.changes.definition_location(&c, at)
+            },
+        );
+    }
+
+    fn definition_location(
+        &self,
+        c: &Canvas,
+        at: &gtk::TextIter,
+    ) -> Option<super::definition_view::SourceLocation> {
+        let row = at.line();
+        let (path, line, prefix) = if self
+            .temporary_source
+            .get()
+            .is_some_and(|start| row == start + 1)
+        {
+            let location = self.temporary_location.borrow();
+            let (path, base, line) = location.as_ref()?;
+            if *base {
+                return None;
+            }
+            (path.clone(), *line, 0)
+        } else {
+            let (&(file, _, line), _) = self
+                .source_lines
+                .borrow()
+                .iter()
+                .find(|(&(_, base, _), &visible)| !base && visible == row)?;
+            (c.files[file].path.clone(), line, 1)
+        };
+        super::diff_syntax::Language::from_path(&path)?;
+        if at.line_offset() < prefix {
+            return None;
+        }
+        let buffer = self.text.buffer()?;
+        let start = buffer.iter_at_line_offset(row, prefix);
+        let before = buffer.text(&start, at, true)?;
+        let column = before.encode_utf16().count() + 1;
+        Some(super::definition_view::SourceLocation { path, line, column })
     }
 }
 

@@ -38,6 +38,22 @@ Point `CODE_FLOW_REVIEW_ROOT` at a separate review clone and set a separate `XDG
 - On macOS, set the same desktop ID and window title, then run `./install-macos.sh "$HOME/Applications/Code Flow Map + Code.app"`.
 - On Windows, pass `-Name 'Code Flow Map + Code' -WindowTitle 'Code Flow — Map + Code'` to `install-windows.ps1` with the usual GTK prefix.
 
+### Go to definition
+
+Ctrl-click a JavaScript or TypeScript symbol in the right-hand diff on Windows or Linux. On macOS, use Cmd-click. Code Flow opens the definition from the checked-out revision in a separate window. The gesture works on added and unchanged lines.
+
+Install the TypeScript compiler once for Code Flow. This setup uses Node and npm and installs into Code Flow's data directory, outside the review clone.
+
+```sh
+npm install --prefix "${XDG_DATA_HOME:-$HOME/.local/share}/code-flow/typescript" --ignore-scripts --no-audit --no-fund typescript@5.9.3
+```
+
+```powershell
+npm install --prefix (Join-Path $env:LOCALAPPDATA 'Code Flow/typescript') --ignore-scripts --no-audit --no-fund typescript@5.9.3
+```
+
+If you already maintain a trusted TypeScript installation, set `CODE_FLOW_TYPESCRIPT` to its `lib/typescript.js` before installing the desktop launcher.
+
 ### Windows (x64)
 
 Install Git for Windows, the GitHub CLI, Node.js, Rust via rustup, and MSYS2. In the MSYS2 terminal install the native GTK runtime and compiler:

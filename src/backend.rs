@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub mod authored;
+pub(crate) mod definition;
 pub mod discussions;
 pub mod pi;
 pub(crate) mod pinned_sources;

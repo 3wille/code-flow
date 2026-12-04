@@ -5,6 +5,7 @@ mod behavior_inspector;
 mod box_review;
 mod change_pane;
 mod code_selection;
+mod definition_view;
 mod diff_syntax;
 mod flow_changes;
 mod flow_patch;
@@ -283,6 +284,7 @@ impl Canvas {
             &picker,
         );
         let _ = canvas.graph.set(graph);
+        canvas.changes.bind_definition(&canvas, head);
         let update_links = glib::clone!(@weak canvas, @weak related => move |picker: &gtk::ComboBoxText| {
             let menu = gtk::Menu::new();
             let flow = canvas.flow.borrow();
