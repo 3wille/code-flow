@@ -155,15 +155,10 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         pane.widget_name() == "code-flow-review-columns"
     })
     .unwrap();
-    let assert_split = || {
+    until("allocate the map and code near half the window", 5, || {
         let map_share = f64::from(columns.position()) / f64::from(columns.allocated_width());
-        assert!(
-            (0.44..=0.54).contains(&map_share),
-            "map share was {map_share:.2}"
-        );
-        assert!(columns.child2().unwrap().allocated_width() > 0);
-    };
-    assert_split();
+        (0.44..=0.54).contains(&map_share) && columns.child2().unwrap().allocated_width() > 0
+    });
     assert!(
         mapped_widget(board.widget.upcast_ref(), &|label: &gtk::Label| {
             label.text() == "90%"
