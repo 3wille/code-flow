@@ -136,17 +136,22 @@ mod tests {
         fs::create_dir(root.join("shared")).unwrap();
         fs::write(
             root.join("shared/package.json"),
-            r#"{"name":"@fixture/shared","exports":{"./format":"./format.ts"}}"#,
+            r#"{"name":"@fixture/shared","exports":{"./format":"./index.ts"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("shared/index.ts"),
+            "export { money, formatter } from './format';\n",
         )
         .unwrap();
         fs::write(
             root.join("shared/format.ts"),
-            "export function money(value: number) { return value; }\n",
+            "export function money(value: number) { return value; }\nexport const formatter = { money };\n",
         )
         .unwrap();
         fs::write(
             root.join("main.ts"),
-            "import { money } from '@fixture/shared/format';\nconst symbol = '🪙'; money(1);\n",
+            "import { money as localMoney, formatter } from '@fixture/shared/format';\nconst symbol = '🪙'; localMoney(1);\nformatter.money(2);\n",
         )
         .unwrap();
         repo.git(&["add", "."]).unwrap();
@@ -159,5 +164,13 @@ mod tests {
             ("shared/format.ts", 1, 17)
         );
         assert!(found.source.contains("export function money"));
+
+        let member = resolve(&repo, &compiler().unwrap(), "main.ts", 3, 11)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (member.path.as_str(), member.name.as_str()),
+            ("shared/format.ts", "money")
+        );
     }
 }

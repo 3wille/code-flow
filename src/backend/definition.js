@@ -99,41 +99,97 @@ function workspaceModule(name, containingFile) {
     return undefined;
 }
 
-const cache = ts.createModuleResolutionCache(root, name => ts.sys.useCaseSensitiveFileNames ? name : name.toLowerCase(), options);
-const service = ts.createLanguageService({
-    ...sys,
-    useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
-    getCompilationSettings: () => options,
-    getScriptFileNames: () => [file],
-    getScriptVersion: () => "0",
-    getScriptSnapshot: name => {
-        const text = sys.readFile(name);
-        return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
-    },
-    getDefaultLibFileName: opts => ts.getDefaultLibFilePath(opts),
-    getCurrentDirectory: () => root,
-    resolveModuleNames: (names, containingFile) => names.map(name =>
-        ts.resolveModuleName(name, containingFile, options, sys, cache).resolvedModule ??
-        workspaceModule(name, containingFile)),
-});
+const sourceText = sys.readFile(file);
+const entry = sourceText === undefined ? undefined :
+    ts.createSourceFile(file, sourceText, options.target, true);
+const starts = entry?.getLineStarts() ?? [];
+const start = starts[Number(line) - 1];
+const end = starts[Number(line)] ?? sourceText?.length;
+const offset = start + Number(column) - 1;
+const token = offset >= start && offset < end ? ts.getTokenAtPosition(entry, offset) : undefined;
 
-const program = service.getProgram();
-const source = program?.getSourceFile(file);
-let found = null;
-if (source) {
-    const starts = source.getLineStarts();
-    const start = starts[Number(line) - 1];
-    const end = starts[Number(line)] ?? source.text.length;
-    const offset = start + Number(column) - 1;
-    if (Number.isFinite(offset) && start <= offset && offset < end) {
+function importsOfInterest(source, name) {
+    const imports = new Set();
+    const bindings = new Set(name === undefined ? [] : [name]);
+    for (const statement of source.statements) {
+        if (!ts.isExportDeclaration(statement)) continue;
+        if (statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)) {
+            imports.add(statement.moduleSpecifier.text);
+        } else if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+            for (const element of statement.exportClause.elements) {
+                bindings.add((element.propertyName ?? element.name).text);
+            }
+        }
+    }
+    for (const statement of source.statements) {
+        if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
+        const clause = statement.importClause;
+        if (bindings.has(clause?.name?.text) ||
+            (clause?.namedBindings && ts.isNamedImports(clause.namedBindings) &&
+                clause.namedBindings.elements.some(element => bindings.has(element.name.text)))) {
+            imports.add(statement.moduleSpecifier.text);
+        }
+    }
+    return imports;
+}
+
+function createService(focused) {
+    // Load the clicked binding and its re-exports first. A full project lookup
+    // remains available for inferred types and declarations with no direct result.
+    const settings = focused ? { ...options, noLib: true, types: [] } : options;
+    const cache = ts.createModuleResolutionCache(root, name => ts.sys.useCaseSensitiveFileNames ? name : name.toLowerCase(), settings);
+    const entryImports = focused ? importsOfInterest(entry, token.text) : undefined;
+    return ts.createLanguageService({
+        ...sys,
+        useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
+        getCompilationSettings: () => settings,
+        getScriptFileNames: () => [file],
+        getScriptVersion: () => "0",
+        getScriptSnapshot: name => {
+            const text = sys.readFile(name);
+            return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
+        },
+        getDefaultLibFileName: opts => ts.getDefaultLibFilePath(opts),
+        getCurrentDirectory: () => root,
+        resolveModuleNames: (names, containingFile) => {
+            const isEntry = path.resolve(containingFile) === file;
+            const text = focused && !isEntry ? sys.readFile(containingFile) : undefined;
+            const imports = isEntry ? entryImports : text === undefined ? undefined :
+                importsOfInterest(ts.createSourceFile(containingFile, text, settings.target), undefined);
+            return names.map(name => {
+                if (imports && !imports.has(name)) return undefined;
+                return ts.resolveModuleName(name, containingFile, settings, sys, cache).resolvedModule ??
+                    workspaceModule(name, containingFile);
+            });
+        },
+    });
+}
+
+function definitionAt(focused) {
+    const service = createService(focused);
+    try {
+        const program = service.getProgram();
         for (const definition of service.getDefinitionAtPosition(file, offset) ?? []) {
             const target = program.getSourceFile(definition.fileName);
             if (!target || !inside(root, target.fileName)) continue;
+            if (focused && isImportAlias(target, definition.textSpan.start)) continue;
             const point = target.getLineAndCharacterOfPosition(definition.textSpan.start);
-            found = { name: definition.name, path: path.relative(root, target.fileName).split(path.sep).join("/"),
+            return { name: definition.name, path: path.relative(root, target.fileName).split(path.sep).join("/"),
                 line: point.line + 1, column: point.character + 1 };
-            break;
         }
+    } finally {
+        service.dispose();
     }
+    return null;
 }
+
+function isImportAlias(source, position) {
+    for (let node = ts.getTokenAtPosition(source, position); node; node = node.parent) {
+        if (ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node)) return true;
+    }
+    return false;
+}
+
+const focused = token && ts.isIdentifier(token) && !ts.isPropertyAccessExpression(token.parent);
+const found = (focused && definitionAt(true)) || (token ? definitionAt(false) : null);
 process.stdout.write(JSON.stringify(found));

@@ -1,4 +1,5 @@
 //! Modifier-click navigation from the changed code without moving the review.
+use super::diff_syntax;
 use crate::{
     backend::{self, definition::Definition},
     widgets,
@@ -113,14 +114,22 @@ fn show_definition(parent: &gtk::Window, root: std::path::PathBuf, found: Defini
     view.style_context()
         .add_provider(&style, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
     let buffer = view.buffer().unwrap();
-    buffer.set_text(&widgets::display_text(&found.source));
+    let source = widgets::display_text(&found.source);
+    buffer.set_text(&source);
+    diff_syntax::style(&view);
+    diff_syntax::apply(&buffer, diff_syntax::source_spans(&found.path, &source));
     let start = buffer.iter_at_line(found.line.saturating_sub(1));
     let mut end = start;
     end.forward_to_line_end();
     let tag = gtk::TextTag::new(Some("definition-line"));
     tag.set_paragraph_background_rgba(Some(&crate::theme::color(&view, "flow_step_bg")));
-    tag.set_foreground_rgba(Some(&crate::theme::color(&view, "flow_step_fg")));
-    tag.set_weight(700);
+    view.connect_style_updated(glib::clone!(@strong tag => move |view| {
+        diff_syntax::style(view);
+        let color = crate::theme::color(view, "flow_step_bg");
+        if tag.paragraph_background_rgba() != Some(color) {
+            tag.set_paragraph_background_rgba(Some(&color));
+        }
+    }));
     buffer.tag_table().unwrap().add(&tag);
     buffer.apply_tag(&tag, &start, &end);
     buffer.place_cursor(&start);
@@ -171,7 +180,7 @@ fn modifier_click_opens_a_definition_window() {
     let checkout = tempfile::tempdir().unwrap();
     let root = checkout.path();
     let git = |args: &[&str]| backend::run(root, "git", args, None).unwrap();
-    let source = "function calculate() { return 42; }\ncalculate();\n";
+    let source = "export function calculate(rate: number) {\n  const total = rate * 42;\n  return total;\n}\ncalculate(5);\n";
     git(&["init", "-q"]);
     fs::write(root.join("main.ts"), source).unwrap();
     git(&["add", "."]);
@@ -189,10 +198,12 @@ fn modifier_click_opens_a_definition_window() {
         .trim()
         .to_owned();
     let saved_root = std::env::var_os("CODE_FLOW_REVIEW_ROOT");
+    let saved_state = std::env::var_os("XDG_STATE_HOME");
     std::env::set_var("CODE_FLOW_REVIEW_ROOT", root);
+    std::env::set_var("XDG_STATE_HOME", root.join("state"));
 
     gtk::init().unwrap();
-    let _appearance = crate::theme::Appearance::new(true);
+    let appearance = crate::theme::Appearance::new(true);
     let parent = gtk::Window::new(gtk::WindowType::Toplevel);
     parent.set_widget_name("code-flow-review");
     parent.set_default_size(580, 280);
@@ -217,7 +228,7 @@ fn modifier_click_opens_a_definition_window() {
     };
     spin(250);
     let text_window = gtk::prelude::TextViewExt::window(&view, gtk::TextWindowType::Text).unwrap();
-    let iter = view.buffer().unwrap().iter_at_line_offset(1, 2);
+    let iter = view.buffer().unwrap().iter_at_line_offset(4, 2);
     let rect = view.iter_location(&iter);
     let (x, y) = view.buffer_to_window_coords(
         gtk::TextWindowType::Text,
@@ -275,7 +286,10 @@ fn modifier_click_opens_a_definition_window() {
     spin(240);
     if let Some(output) = std::env::var_os("CODE_FLOW_BENCH_OUTPUT").map(PathBuf::from) {
         fs::create_dir_all(&output).unwrap();
-        widgets::capture_window(&dialog, &output.join("definition.png"));
+        widgets::capture_window(&dialog, &output.join("definition-dark.png"));
+        appearance.toggle(|| {}).set_active(true);
+        spin(240);
+        widgets::capture_window(&dialog, &output.join("definition-light.png"));
     }
     dialog.close();
     parent.close();
@@ -283,5 +297,10 @@ fn modifier_click_opens_a_definition_window() {
         std::env::set_var("CODE_FLOW_REVIEW_ROOT", value);
     } else {
         std::env::remove_var("CODE_FLOW_REVIEW_ROOT");
+    }
+    if let Some(value) = saved_state {
+        std::env::set_var("XDG_STATE_HOME", value);
+    } else {
+        std::env::remove_var("XDG_STATE_HOME");
     }
 }
