@@ -165,6 +165,37 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         b.label().as_deref() == Some("Approve box")
     })
     .unwrap();
+    assert_eq!(
+        approve.tooltip_text().as_deref(),
+        Some("Approve this box or undo approval (Space)")
+    );
+    let press = |key: gdk::keys::Key, modifiers: ModifierType| {
+        use glib::translate::{IntoGlib, ToGlibPtr};
+
+        let event = gdk::Event::new(gdk::EventType::KeyPress);
+        unsafe {
+            let raw: *mut gdk::ffi::GdkEvent = event.to_glib_none().0;
+            (*raw).key.keyval = *key;
+            (*raw).key.state = modifiers.into_glib();
+        }
+        let event = event.downcast::<gdk::EventKey>().unwrap();
+        app.shortcut(&event)
+    };
+    app.pr.grab_focus();
+    assert_eq!(app.window.focused_widget(), Some(app.pr.clone().upcast()));
+    assert!(!press(key::space, ModifierType::empty()));
+    approve.grab_focus();
+    assert!(!press(key::space, ModifierType::empty()));
+    view.grab_focus();
+    assert!(!press(key::v, ModifierType::empty()));
+    assert!(!press(key::space, ModifierType::SHIFT_MASK));
+    assert_eq!(approve.label().as_deref(), Some("Approve box"));
+    assert!(press(key::space, ModifierType::empty()));
+    assert_eq!(approve.label().as_deref(), Some("✓ Box approved"));
+    wait_frame();
+    crate::widgets::capture_window(&app.window, &output.join("box-approved-with-space.png"));
+    assert!(press(key::space, ModifierType::empty()));
+    assert_eq!(approve.label().as_deref(), Some("Approve box"));
     approve.clicked();
     assert_eq!(approve.label().as_deref(), Some("✓ Box approved"));
     let viewed = mapped_widget(board.widget.upcast_ref(), &|b: &gtk::Button| {

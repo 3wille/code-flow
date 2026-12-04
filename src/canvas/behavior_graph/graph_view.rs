@@ -2,6 +2,15 @@
 use super::*;
 
 impl BehaviorGraph {
+    pub(super) fn focus_map_after_pointer_selection(c: &Canvas) {
+        if gtk::current_event()
+            .is_some_and(|event| event.event_type() == gdk::EventType::ButtonRelease)
+        {
+            c.scroll.set_can_focus(true);
+            c.scroll.grab_focus();
+        }
+    }
+
     fn node_card(
         &self,
         c: &Rc<Canvas>,
@@ -29,6 +38,7 @@ impl BehaviorGraph {
         }
         select.connect_clicked(glib::clone!(@weak c => move |_| {
             if let Some(g) = c.behavior() {g.select(&c,index,0,true);}
+            Self::focus_map_after_pointer_selection(&c);
         }));
         let top = gtk::Box::new(H, px(6.));
         select.add(&top);
@@ -76,7 +86,7 @@ impl BehaviorGraph {
         let approved = gtk::CheckButton::new();
         theme::style(&approved, "behavior-approve");
         approved.set_tooltip_text(Some(
-            "Approve this box and the changes covered by its steps (V)",
+            "Approve this box and the changes covered by its steps (Space)",
         ));
         if let Some(a) = approved.accessible() {
             a.set_name(&format!("Approve box: {}", node.title));
@@ -119,6 +129,7 @@ impl BehaviorGraph {
             b.add(&h);
             b.connect_clicked(glib::clone!(@weak c => move |_| {
                 if let Some(g)=c.behavior() {g.select(&c,index,a,false);}
+                Self::focus_map_after_pointer_selection(&c);
             }));
             let mut outgoing = graph
                 .edges
@@ -153,6 +164,7 @@ impl BehaviorGraph {
                     }
                     port.connect_clicked(glib::clone!(@weak c => move |_| {
                         if let Some(g) = c.behavior() { g.select_box(&c, to); }
+                        Self::focus_map_after_pointer_selection(&c);
                     }));
                     group.pack_start(&port, false, false, 0);
                     outlets.push((e, a, port));

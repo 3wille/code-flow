@@ -135,8 +135,13 @@ impl ReviewFocus {
         } else {
             "Approve changes"
         });
-        self.approve
-            .set_tooltip_text(Some("Approve the current review selection (V)"));
+        self.approve.set_tooltip_text(Some(
+            if active.is_some() && !selected_files && !c.has_evidence_focus() {
+                "Approve this box or undo approval (Space)"
+            } else {
+                "Approve the current changes (V)"
+            },
+        ));
         self.approve
             .set_sensitive(active.is_some() || c.has_evidence_focus() || selected_files);
         self.viewed.set_sensitive(file.is_some());

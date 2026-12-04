@@ -244,7 +244,11 @@ pub fn help(parent: &gtk::Window) -> gtk::Window {
                     "J / K",
                     "Inspect the next or previous step in the selected box",
                 ),
-                ("V", "Approve the selected box or undo its approval"),
+                ("Space", "Approve the selected box or undo its approval"),
+                (
+                    "V",
+                    "Approve the current file changes or selected file blocks",
+                ),
             ],
         ),
         (

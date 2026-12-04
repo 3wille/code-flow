@@ -231,6 +231,7 @@ impl BehaviorGraph {
             let button = nav_key(key, name);
             button.connect_clicked(glib::clone!(@weak c => move |_| {
                 if let Some(g) = c.behavior() { g.navigate(&c, dir); }
+                Self::focus_map_after_pointer_selection(&c);
             }));
             box_nav.pack_start(&button, false, false, 0);
             box_keys.push((dir, button));
@@ -246,6 +247,7 @@ impl BehaviorGraph {
             let button = nav_key(key, name);
             button.connect_clicked(glib::clone!(@weak c => move |_| {
                 if let Some(g) = c.behavior() {g.navigate_step(&c,forward);}
+                Self::focus_map_after_pointer_selection(&c);
             }));
             c.changes
                 .focus
