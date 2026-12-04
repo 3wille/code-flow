@@ -39,3 +39,12 @@ At reading zoom the test sends Shift+arrows and samples the selected card’s pa
 The zoom test holds Control over an off-center card, scrolls out, reverses, then sends more wheel events while the replacement GTK layout is being prepared. The card must resize before the burst ends, keep its position under the pointer and remain visible through the switch back to interactive widgets. The test also drives the toolbar, clicks filenames during and after zoom, and compares rapid navigation, Viewed and pan inputs during zoom with their settled equivalents.
 
 `target/visual/motion/` contains timestamped input and painted bounds in `timings.json` and contact sheets sampled from the real window. Checks use observed geometry and settled state so they do not require an exact frame rate.
+
+## Map + Code layout
+
+The offline desktop fixture checks that the code pane stays wider than the map with the sidebar open, follows the selected step and offers box approval and file review actions. It saves native screenshots in both sidebar states.
+
+```sh
+XDG_STATE_HOME="$(mktemp -d)" CODE_FLOW_BENCH_OUTPUT="$PWD/target/map-and-code" \
+  cargo test --release --locked --bin code-flow app::live::map_and_code_keeps_the_action_with_its_diff -- --exact --ignored
+```

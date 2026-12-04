@@ -210,6 +210,7 @@ pub(super) struct ReviewViewport {
     pub(super) preview: gtk::DrawingArea,
     pub(super) changes: change_pane::ChangePane,
     pub(super) detail: gtk::Stack,
+    pub(super) map_tools: gtk::Box,
 }
 
 impl ReviewViewport {
@@ -251,11 +252,21 @@ impl ReviewViewport {
         detail.set_no_show_all(true);
         detail.add_named(&changes.widget, "changes");
         let columns = gtk::Paned::new(H);
-        columns.pack1(&viewport, true, false);
+        let map = gtk::Box::new(V, 0);
+        let map_tools = gtk::Box::new(H, 6);
+        map_tools.set_no_show_all(true);
+        crate::theme::style(&map_tools, "map-code-map-tools");
+        map.pack_start(&map_tools, false, false, 0);
+        map.pack_start(&viewport, true, true, 0);
+        columns.pack1(&map, false, true);
         columns.pack2(&detail, true, true);
+        let last_width = Cell::new(0);
         columns.connect_size_allocate(glib::clone!(@weak detail => move |columns, allocation| {
-            if detail.is_visible() && !columns.is_position_set() && allocation.width() > 1 {
-                columns.set_position(allocation.width() * 3 / 5);
+            let width = allocation.width();
+            if detail.is_visible() && width >= 600 && last_width.replace(width) != width {
+                glib::idle_add_local_once(glib::clone!(@weak columns => move || {
+                    columns.set_position(columns.allocated_width() * 39 / 100);
+                }));
             }
         }));
         changes
@@ -270,6 +281,7 @@ impl ReviewViewport {
             preview,
             changes,
             detail,
+            map_tools,
         }
     }
 }

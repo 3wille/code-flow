@@ -71,7 +71,7 @@ label.stat-files { color: @cf_text_dim; }
 .behavior-header { padding: 5px 4px; }
 .behavior-count, .behavior-depth { color: @cf_muted; }
 .behavior-depth { font-weight: bold; }
-.behavior-node { background-color: @cf_panel; border: 1px solid @cf_line_strong; border-radius: 6px; }
+.behavior-node { background-color: @cf_panel; border: 1px solid @cf_line_strong; border-radius: 9px; }
 .behavior-node.behavior-approved { border-color: @cf_good; }
 .behavior-node.behavior-current-box { border-color: @cf_accent; box-shadow: 0 0 0 2px @cf_accent; }
 .behavior-box-count { font-weight: bold; color: @cf_text; }
@@ -97,10 +97,10 @@ button.review-selection-dot, button.review-selection-dot:hover, button.review-se
 }
 button.review-selection-dot:focus { outline: 1px solid @cf_accent; outline-offset: -2px; }
 .behavior-evidence-focused { border-color: @cf_accent; }
-.behavior-node-head { background-color: @cf_node; border-top-left-radius: 5px; border-top-right-radius: 5px; }
+.behavior-node-head { background-color: @cf_panel; border-radius: 9px; }
 .behavior-summary { font-family: sans-serif; color: @cf_text; }
 .behavior-node.has-summary .behavior-node-head { border-radius: 0; }
-.behavior-node-head label { color: @cf_bg; }
+.behavior-node-head label { color: @cf_text; }
 .behavior-title { font-weight: bold; }
 .behavior-path { font-family: monospace; }
 .behavior-layer { font-weight: bold; }
@@ -128,7 +128,22 @@ button label.branch-purple, button.behavior-edge-label label.branch-purple { col
 button label.branch-active_tab, button.behavior-edge-label label.branch-active_tab { color: @cf_active_tab; }
 button label.branch-good, button.behavior-edge-label label.branch-good { color: @cf_good; }
 
-.flow-changes { background-color: @cf_panel; border-left: 1px solid @cf_line; padding: 8px; }
+.flow-changes { background-color: @cf_panel; border-left: 1px solid @cf_line; }
 .flow-changes-title { font-weight: bold; color: @cf_text; }
+.map-code-map-tools { background-color: @cf_raised; border-bottom: 1px solid @cf_line; padding: 8px 10px; }
+.map-code-map-label { font-family: sans-serif; font-weight: bold; color: @cf_text; }
+.map-code-focus { background-color: @cf_panel; padding: 18px 20px 14px; }
+.map-code-focus-title { font-family: sans-serif; font-size: 13px; font-weight: bold; color: @cf_accent; }
+.map-code-action { font-family: sans-serif; font-size: 25px; font-weight: bold; color: @cf_text; }
+.map-code-context { font-family: sans-serif; font-size: 13px; color: @cf_text_dim; }
+.map-code-filebar { background-color: @cf_raised; border-top: 1px solid @cf_line; border-bottom: 1px solid @cf_line; padding: 4px 12px; }
+.map-code-filebar button { padding: 2px 8px; min-height: 23px; }
+.map-code-path { color: @cf_text_dim; font-size: 12px; }
+.map-code-footer { background-color: @cf_panel; border-top: 1px solid @cf_line; padding: 6px 12px; }
+.map-code-footer button { min-height: 24px; padding: 4px 10px; }
+.behavior-node-head .behavior-path { font-family: sans-serif; color: @cf_muted; }
+.behavior-current-box .behavior-title { color: @cf_accent; }
+.behavior-statement, .behavior-title { font-family: sans-serif; }
+button.behavior-row { margin: 0 5px 2px; border-radius: 5px; }
 .flow-changes flowboxchild { padding: 1px; }
 button.flow-change-file { padding: 2px 6px; min-height: 18px; font-size: 9pt; }

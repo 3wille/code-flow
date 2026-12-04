@@ -66,12 +66,12 @@ impl Canvas {
     pub(in crate::canvas) fn focus_evidence_file(&self, file: usize) {
         self.evidence_excerpt.set(None);
         self.clear_evidence_selection();
+        self.evidence_focus
+            .set(Some((self.graph_group.get(), file)));
         if let Some(graph) = self.behavior() {
             graph.inspector.close();
             graph.focus_evidence(self);
         }
-        self.evidence_focus
-            .set(Some((self.graph_group.get(), file)));
         self.changes.clear_step_highlight();
         self.sync_evidence_approvals();
     }

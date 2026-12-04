@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 pub(super) struct ChangePane {
     pub widget: gtk::Box,
+    pub focus: super::review_focus::ReviewFocus,
     summary: gtk::Label,
     coverage: gtk::Label,
     files: gtk::FlowBox,
@@ -27,15 +28,26 @@ impl ChangePane {
         let widget = gtk::Box::new(V, 4);
         widget.set_no_show_all(true);
         theme::style(&widget, "flow-changes");
-        let title = widgets::label("Changes in this flow", &["flow-changes-title"]);
-        let heading = gtk::Box::new(H, 4);
-        heading.pack_start(&title, true, true, 0);
-        let summary = widgets::label("", &[]);
+        let focus = super::review_focus::ReviewFocus::new();
+        widget.pack_start(&focus.heading, false, false, 0);
+        let heading = gtk::Box::new(H, 8);
+        theme::style(&heading, "map-code-filebar");
+        heading.pack_start(&focus.path, true, true, 0);
+        let summary = widgets::label("", &["muted"]);
+        let options = gtk::MenuButton::new();
+        options.set_label("Code");
+        options.set_tooltip_text(Some("Code font, files and change counts"));
+        let popover = gtk::Popover::new(Some(&options));
+        let settings = gtk::Box::new(V, 8);
+        settings.set_margin(12);
+        popover.add(&settings);
+        options.set_popover(Some(&popover));
+        heading.pack_end(&options, false, false, 0);
         heading.pack_end(&summary, false, false, 0);
         widget.pack_start(&heading, false, false, 0);
         let coverage = widgets::label("", &["muted"]);
         coverage.set_line_wrap(true);
-        widget.pack_start(&coverage, false, false, 0);
+        settings.pack_start(&coverage, false, false, 0);
 
         let files = gtk::FlowBox::new();
         files.set_selection_mode(gtk::SelectionMode::None);
@@ -46,7 +58,8 @@ impl ChangePane {
         paths.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         paths.set_max_content_height(99);
         paths.set_propagate_natural_height(true);
-        widget.pack_start(&paths, false, false, 0);
+        paths.set_min_content_width(250);
+        settings.pack_start(&paths, false, false, 0);
 
         let text = super::patch_view::text();
         text.set_left_margin(8);
@@ -55,7 +68,7 @@ impl ChangePane {
         let size = std::fs::read_to_string(&path)
             .ok()
             .and_then(|value| value.trim().parse::<i32>().ok())
-            .unwrap_or(10)
+            .unwrap_or(13)
             .clamp(8, 24);
         let size_control = gtk::SpinButton::with_range(8., 24., 1.);
         size_control.set_value(size.into());
@@ -63,7 +76,11 @@ impl ChangePane {
         if let Some(accessible) = size_control.accessible() {
             accessible.set_name("Code font size");
         }
-        heading.pack_end(&size_control, false, false, 0);
+        let font_row = gtk::Box::new(H, 8);
+        font_row.pack_start(&widgets::label("Code font size", &[]), true, true, 0);
+        font_row.pack_end(&size_control, false, false, 0);
+        settings.pack_start(&font_row, false, false, 0);
+        settings.show_all();
         let font = theme::provider(&format!("textview {{ font-size: {size}px; }}"));
         text.style_context()
             .add_provider(&font, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
@@ -124,11 +141,13 @@ impl ChangePane {
         scroll.set_overlay_scrolling(false);
         let selection_drag = super::code_selection::bind(&text);
         widget.pack_start(&scroll, true, true, 0);
+        widget.pack_end(&focus.footer, false, false, 0);
         for child in widget.children() {
             child.show_all();
         }
         Self {
             widget,
+            focus,
             summary,
             coverage,
             files,
@@ -158,12 +177,12 @@ impl ChangePane {
         }
         let changes = &flow.changes.groups[group];
         let all = &flow.changes.all;
-        self.summary.set_text(&format!(
-            "{} changed lines (+{} / −{})",
-            changes.additions + changes.deletions,
-            changes.additions,
-            changes.deletions
-        ));
+        self.summary
+            .set_text(&format!("+{} / −{}", changes.additions, changes.deletions));
+        self.summary.set_tooltip_text(Some(&format!(
+            "{} changed lines in this flow",
+            changes.additions + changes.deletions
+        )));
         let mut coverage = format!(
             "{} files · {} hunks assigned to this flow",
             changes.files.len(),

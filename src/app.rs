@@ -83,7 +83,11 @@ impl App {
         let root = backend::review_root();
         let state_dir = backend::state_dir();
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
-        window.set_title("Code Flow — Review");
+        let title = std::env::var("CODE_FLOW_WINDOW_TITLE")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "Code Flow — Review".into());
+        window.set_title(&title);
         window.set_widget_name("code-flow-review");
         window.set_default_size(1400, 900);
         let outer = vbox(8);
@@ -1017,7 +1021,7 @@ impl App {
                 app.refresh_files();
                 app.refresh_button.set_tooltip_text(Some("Reload this comparison from Git"));
                 app.diff.set_label("Back to overview");
-                crate::theme::style(&app.diff, "primary");
+                app.diff.style_context().remove_class("primary");
                 app.flows.hide();
                 app.diagrams.set_label("Generate diagrams");
                 app.diagrams.set_visible(can_generate_diagrams);

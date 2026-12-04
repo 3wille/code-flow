@@ -30,6 +30,14 @@ open "$HOME/Applications/Code Flow.app"
 
 On Linux, run `./install-linux.sh` and choose **Code Flow** in the application menu. The installer adds `code-flow` to `~/.local/bin` and installs a desktop entry and icon. Both installers copy a release binary and capture the installing shell’s command search path and Pi settings directory. Install Zed’s `zed` command for source links and sign in to `pi` to use Ask Pi.
 
+### Run Map + Code alongside the regular release
+
+Point `CODE_FLOW_REVIEW_ROOT` at a separate review clone and set a separate `XDG_STATE_HOME` before installing the preview. Keep your existing `PI_CODING_AGENT_DIR` so both applications use the same Pi defaults.
+
+- On Linux, set `CODE_FLOW_DESKTOP_ID=code-flow-map-and-code`, `CODE_FLOW_DESKTOP_NAME='Code Flow Map + Code'` and `CODE_FLOW_WINDOW_TITLE='Code Flow — Map + Code'`, then run `./install-linux.sh`.
+- On macOS, set the same desktop ID and window title, then run `./install-macos.sh "$HOME/Applications/Code Flow Map + Code.app"`.
+- On Windows, pass `-Name 'Code Flow Map + Code' -WindowTitle 'Code Flow — Map + Code'` to `install-windows.ps1` with the usual GTK prefix.
+
 ### Windows (x64)
 
 Install Git for Windows, the GitHub CLI, Node.js, Rust via rustup, and MSYS2. In the MSYS2 terminal install the native GTK runtime and compiler:

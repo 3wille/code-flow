@@ -13,6 +13,7 @@ use navigation::{next_changed_box, BoxNavigation};
 
 pub(super) struct BehaviorGraph {
     header: gtk::Box,
+    map_tools: gtk::Box,
     legacy: [gtk::Box; 3],
     picker: gtk::ComboBoxText,
     legacy_picker: gtk::ComboBoxText,
@@ -126,6 +127,7 @@ impl BehaviorGraph {
     pub(super) fn new(
         c: &Rc<Canvas>,
         detail: &gtk::Stack,
+        map_tools: &gtk::Box,
         legacy: [gtk::Box; 3],
         back: &gtk::Button,
         legacy_picker: &gtk::ComboBoxText,
@@ -146,6 +148,7 @@ impl BehaviorGraph {
         toolbar.pack_start(&picker, false, false, 0);
         let files = gtk::MenuButton::new();
         files.set_label("Changed files");
+        files.set_tooltip_text(Some("Browse changed files in this flow"));
         toolbar.pack_start(&files, false, false, 0);
         let totals = gtk::Box::new(V, 2);
         let box_count = label("", "behavior-box-count");
@@ -163,10 +166,22 @@ impl BehaviorGraph {
         ));
         pr_count.set_no_show_all(true);
         let folders = gtk::Button::with_label("Back to folders");
+        folders.set_tooltip_text(Some("Back to folders"));
         folders.connect_clicked(glib::clone!(@weak back => move |_| back.clicked()));
+        let options = gtk::MenuButton::new();
+        options.set_label("Flow details");
+        let popover = gtk::Popover::new(Some(&options));
+        let details = gtk::Box::new(V, 8);
+        details.set_margin(12);
+        details.set_size_request(300, -1);
+        popover.add(&details);
+        options.set_popover(Some(&popover));
+        toolbar.pack_end(&options, false, false, 0);
         toolbar.pack_end(&folders, false, false, 0);
+        toolbar.pack_end(&totals, false, false, 6);
         let controls = gtk::Box::new(H, 2);
-        toolbar.pack_end(&controls, false, false, 6);
+        map_tools.pack_start(&label("Flow map", "map-code-map-label"), false, false, 0);
+        map_tools.pack_end(&controls, false, false, 0);
         let scale = gtk::Button::new();
         for (name, factor) in [("−", 1. / 1.18), ("100%", 0.), ("+", 1.18), ("Fit", -1.)] {
             let b = if factor == 0. {
@@ -175,22 +190,21 @@ impl BehaviorGraph {
                 gtk::Button::new()
             };
             b.set_label(name);
+            theme::style(&b, "behavior-nav-key");
             b.connect_clicked(glib::clone!(@weak c => move |_| {
                 if factor < 0. { c.fit_all(); } else { c.set_zoom(if factor == 0. { 1. } else { c.zoom.get()*factor }); }
             }));
             controls.pack_start(&b, false, false, 0);
         }
-        let nav = gtk::Box::new(H, 4);
         let description = label("", "behavior-flow-description");
         description.set_line_wrap(true);
         description.set_line_wrap_mode(pango::WrapMode::WordChar);
-        description.set_max_width_chars(100);
+        description.set_max_width_chars(48);
         description.set_selectable(true);
         description.set_margin_start(6);
         description.set_margin_top(6);
         description.set_margin_bottom(6);
-        header.pack_start(&description, false, false, 0);
-        header.pack_start(&nav, false, false, 0);
+        details.pack_start(&description, false, false, 0);
         let changed_boxes = gtk::Button::new();
         changed_boxes.set_no_show_all(true);
         changed_boxes.set_tooltip_text(Some(
@@ -202,10 +216,11 @@ impl BehaviorGraph {
         let secondary = gtk::Box::new(V, 0);
         secondary.pack_start(&pr_count, false, false, 0);
         secondary.pack_start(&count, false, false, 0);
-        nav.pack_end(&secondary, false, false, 4);
-        nav.pack_end(&totals, false, false, 6);
-        nav.pack_end(&changed_boxes, false, false, 4);
-        nav.pack_start(&label("Boxes", "behavior-nav-label"), false, false, 4);
+        details.pack_start(&secondary, false, false, 0);
+        details.pack_start(&changed_boxes, false, false, 0);
+        details.show_all();
+        let box_nav = gtk::Box::new(H, 2);
+        map_tools.pack_end(&box_nav, false, false, 4);
         let mut box_keys = Vec::new();
         for (key, dir, name) in [
             ("←", "left", "Previous box"),
@@ -217,12 +232,14 @@ impl BehaviorGraph {
             button.connect_clicked(glib::clone!(@weak c => move |_| {
                 if let Some(g) = c.behavior() { g.navigate(&c, dir); }
             }));
-            nav.pack_start(&button, false, false, 0);
+            box_nav.pack_start(&button, false, false, 0);
             box_keys.push((dir, button));
         }
         let step_position = label("Steps in box", "behavior-nav-label");
-        step_position.set_margin_start(14);
-        nav.pack_start(&step_position, false, false, 4);
+        c.changes
+            .focus
+            .navigation
+            .pack_start(&step_position, false, false, 4);
         let mut step_keys = Vec::new();
         for (key, forward, name) in [("K ↑", false, "Previous step"), ("J ↓", true, "Next step")]
         {
@@ -230,7 +247,10 @@ impl BehaviorGraph {
             button.connect_clicked(glib::clone!(@weak c => move |_| {
                 if let Some(g) = c.behavior() {g.navigate_step(&c,forward);}
             }));
-            nav.pack_start(&button, false, false, 0);
+            c.changes
+                .focus
+                .navigation
+                .pack_start(&button, false, false, 0);
             step_keys.push((forward, button));
         }
         c.widget.pack_start(&header, false, false, 0);
@@ -238,6 +258,11 @@ impl BehaviorGraph {
         for child in header.children() {
             child.show_all();
         }
+        for child in map_tools.children() {
+            child.show_all();
+        }
+        c.changes.focus.navigation.show_all();
+        c.changes.focus.bind(c);
         let inspector = BehaviorInspector::new(c);
         detail.add_named(&inspector.widget, "file-review");
         inspector.widget.connect_visible_notify(
@@ -256,6 +281,7 @@ impl BehaviorGraph {
         }));
         Self {
             header,
+            map_tools: map_tools.clone(),
             legacy,
             picker,
             legacy_picker: legacy_picker.clone(),
@@ -283,6 +309,7 @@ impl BehaviorGraph {
 
     fn show_mode(&self, rich: bool) {
         self.header.set_visible(rich);
+        self.map_tools.set_visible(rich);
         for w in &self.legacy {
             w.set_no_show_all(rich);
             w.set_visible(!rich);
@@ -304,6 +331,7 @@ impl BehaviorGraph {
         let flow = c.flow.borrow();
         let Some(f) = flow.as_ref() else { return };
         let ids = self.file_indices(c, f);
+        self.files.set_label(&format!("{} files", ids.len()));
         let seen = c.review.viewed.borrow();
         let done = ids.iter().filter(|i| seen.contains(i)).count();
         self.count
@@ -391,7 +419,7 @@ impl BehaviorGraph {
                 card.called_change
                     .set_tooltip_text(Some(&format!("Review changes in {}", target.title)));
             }
-            super::review_widgets::show_approval(&card.approved, approved);
+            card.approved.set_active(approved);
             let ctx = card.widget.style_context();
             if approved {
                 ctx.add_class("behavior-approved")
@@ -400,6 +428,9 @@ impl BehaviorGraph {
             }
         }
         self.syncing.set(previous);
+        drop(changes);
+        drop(flow);
+        c.sync_review_focus();
     }
 
     fn pending_callee(&self, c: &Canvas, caller: usize) -> Option<usize> {
@@ -496,7 +527,7 @@ impl BehaviorGraph {
             .set_label(&format!("{}%", (c.zoom.get() * 100.).round() as i32));
     }
 
-    pub(super) fn sync_navigation(&self, _c: &Canvas) {
+    pub(super) fn sync_navigation(&self, c: &Canvas) {
         if let Some(area) = self.connectors.borrow().as_ref() {
             area.queue_draw();
         }
@@ -507,8 +538,8 @@ impl BehaviorGraph {
         let cards = self.cards.borrow();
         let picked = target.and_then(|(n, a)| cards.get(n).map(|card| (a, card.rows.len())));
         let position = match picked {
-            Some((a, len)) if inspecting_step => format!("Box step {} / {len}", a + 1),
-            _ => "Steps in box".to_owned(),
+            Some((a, len)) if inspecting_step => format!("{} / {len}", a + 1),
+            _ => String::new(),
         };
         self.step_position.set_text(&position);
         for (dir, b) in &self.box_keys {
@@ -539,6 +570,7 @@ impl BehaviorGraph {
                 }
             }
         }
+        c.sync_review_focus();
     }
 
     fn select_box(&self, c: &Rc<Canvas>, n: usize) {
@@ -758,6 +790,40 @@ impl BehaviorGraph {
 }
 
 impl Canvas {
+    pub(super) fn focused_review_file(&self) -> Option<usize> {
+        if let Some((group, file)) = self.evidence_focus.get() {
+            if group == self.graph_group.get() {
+                return Some(file);
+            }
+        }
+        let (node, _) = self.behavior()?.selected.get()?;
+        let flow = self.flow.borrow();
+        let node = flow.as_ref()?.graphs[self.graph_group.get()]
+            .as_ref()?
+            .nodes
+            .get(node)?;
+        self.paths.get(&node.file).copied().or_else(|| {
+            self.files
+                .iter()
+                .position(|file| file.old_path == node.file)
+        })
+    }
+
+    pub(super) fn sync_review_focus(&self) {
+        let Some(graph) = self.behavior() else { return };
+        let (node, step) = graph
+            .selected
+            .get()
+            .map_or((None, 0), |(node, step)| (Some(node), step));
+        let flow = self.flow.borrow();
+        let node = node.and_then(|node| {
+            flow.as_ref()?.graphs[self.graph_group.get()]
+                .as_ref()?
+                .nodes
+                .get(node)
+        });
+        self.changes.focus.update(self, node, step);
+    }
     pub fn navigate_flow(&self, forward: bool) -> bool {
         let Some(count) = self.flow.borrow().as_ref().map(|f| f.titles.len()) else {
             return false;
@@ -879,6 +945,7 @@ impl Canvas {
         let f = flow.as_ref();
         let graph = f.and_then(|v| v.graphs.get(self.graph_group.get())?.as_ref());
         ui.show_mode(graph.is_some());
+        self.changes.focus.set_visible(graph.is_some());
         let (Some(f), Some(graph)) = (f, graph) else {
             return false;
         };
