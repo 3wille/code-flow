@@ -177,6 +177,10 @@ impl Canvas {
         self.changed.replace(Some(Box::new(callback)));
     }
     pub fn toggle_viewed(self: &Rc<Self>) {
+        self.toggle_review(false);
+    }
+
+    pub(super) fn toggle_review(self: &Rc<Self>, advance_box: bool) {
         let graph = self.behavior();
         let target = ReviewTarget::resolve(
             self.has_evidence_selection(),
@@ -190,7 +194,9 @@ impl Canvas {
             ReviewTarget::EvidenceFile => {
                 self.approve_focused_evidence();
             }
-            ReviewTarget::FlowBox(node) => self.set_box_approved(node, !self.box_approved(node)),
+            ReviewTarget::FlowBox(node) => {
+                self.set_box_approved(node, !self.box_approved(node), advance_box)
+            }
             ReviewTarget::NoTarget => {}
             ReviewTarget::FolderFile => {
                 // Resolve the folder card after pending keyboard and camera navigation.
@@ -242,17 +248,20 @@ impl Canvas {
             .count();
         Some((done, groups.iter().map(Vec::len).sum()))
     }
-    pub(super) fn set_box_approved(&self, node: usize, value: bool) {
+    pub(super) fn set_box_approved(self: &Rc<Self>, node: usize, value: bool, advance: bool) {
         let changed = self.box_approved(node) != value;
+        let group = self.graph_group.get();
         let flow = self.flow.borrow();
         let Some(b) = flow
             .as_ref()
-            .and_then(|f| f.box_reviews.get(self.graph_group.get()))
+            .and_then(|f| f.box_reviews.get(group))
             .and_then(|boxes| boxes.get(node))
         else {
             return;
         };
-        match self.review.set_box(b, &self.files, &self.patches, value) {
+        let saved = self.review.set_box(b, &self.files, &self.patches, value);
+        drop(flow);
+        match saved {
             Ok(()) => {
                 self.sync_evidence_approvals();
                 self.refresh_review_controls();
@@ -271,6 +280,13 @@ impl Canvas {
                     };
                     self.feedback
                         .show(message, complete, self.animations_enabled());
+                    if advance
+                        && self.graph_group.get() == group
+                        && self.behavior().and_then(|g| g.active_review_box()) == Some(node)
+                    {
+                        self.navigate("right");
+                        self.focus_map();
+                    }
                 } else if changed {
                     self.feedback.clear();
                 }

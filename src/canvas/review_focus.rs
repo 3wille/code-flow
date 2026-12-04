@@ -76,7 +76,7 @@ impl ReviewFocus {
 
     pub fn bind(&self, c: &Rc<Canvas>) {
         self.approve
-            .connect_clicked(glib::clone!(@weak c => move |_| c.toggle_viewed()));
+            .connect_clicked(glib::clone!(@weak c => move |_| c.toggle_review(true)));
         self.next.connect_clicked(glib::clone!(@weak c => move |_| {
             if let Some(graph) = c.behavior() {
                 if graph.next_unapproved_box(&c).is_some() {
@@ -198,7 +198,11 @@ impl ReviewFocus {
         });
         self.approve.set_tooltip_text(Some(
             if active.is_some() && !selected_files && !c.has_evidence_focus() {
-                "Approve this box or undo approval (Space or V)"
+                if approved_box {
+                    "Undo this box’s approval"
+                } else {
+                    "Approve this box and go to the next review item"
+                }
             } else {
                 "Approve the current changes (Space or V)"
             },

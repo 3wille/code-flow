@@ -99,9 +99,7 @@ impl BehaviorGraph {
         meta.pack_end(&called_change, false, false, 0);
         let approved = gtk::CheckButton::new();
         theme::style(&approved, "behavior-approve");
-        approved.set_tooltip_text(Some(
-            "Approve this box and the changes covered by its steps (Space or V)",
-        ));
+        approved.set_tooltip_text(Some("Approve this box and go to the next review item"));
         if let Some(a) = approved.accessible() {
             a.set_name(&format!("Approve box: {}", node.title));
         }
@@ -111,7 +109,7 @@ impl BehaviorGraph {
             if graph.selected.get().map(|(node, _)| node) != Some(index) || graph.inspector.in_file_review() {
                 graph.select_box(&c, index);
             }
-            c.set_box_approved(index, button.is_active());
+            c.set_box_approved(index, button.is_active(), true);
         }));
         title_row.pack_end(&approved, false, false, 0);
         frame.pack_start(&head, false, false, 0);
