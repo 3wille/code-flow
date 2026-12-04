@@ -74,9 +74,20 @@ label.stat-files { color: @cf_text_dim; }
 .behavior-node { background-color: @cf_panel; border: 1px solid @cf_line_strong; border-radius: 9px; }
 .behavior-node.behavior-approved { border-color: @cf_good; }
 .behavior-node.behavior-current-box { border-color: @cf_accent; box-shadow: 0 0 0 2px @cf_accent; }
-.behavior-box-count { font-weight: bold; color: @cf_text; }
-.behavior-progress trough { min-height: 4px; background-color: @cf_line; border: none; }
-.behavior-progress progress { min-height: 4px; background-color: @cf_good; border: none; }
+.review-progress {
+    padding: 5px 9px 6px;
+    background-color: @cf_panel;
+    border: 1px solid @cf_line;
+    border-radius: 8px;
+}
+.review-progress-remaining { font-family: sans-serif; font-size: 13px; font-weight: bold; color: @cf_text; }
+.review-progress-reviewed { font-size: 11px; color: @cf_muted; }
+.review-progress trough, .review-progress progress { min-height: 5px; border: none; border-radius: 3px; }
+.review-progress trough { background-color: @cf_line; }
+.review-progress progress { background-color: @cf_accent_solid; }
+.review-progress.review-progress-complete { background-color: @cf_good_bg; border-color: @cf_good_line; }
+.review-progress-complete .review-progress-remaining { color: @cf_good; }
+.review-progress-complete progress { background-color: @cf_good; }
 .behavior-nav-label { color: @cf_text_dim; }
 .behavior-flow-description {
     color: @cf_text;

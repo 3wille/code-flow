@@ -132,6 +132,31 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     until("show the flow map", 10, || app.map_visible());
     wait_frame();
     let board = app.board.borrow().clone().unwrap();
+    let assert_progress = |title: &str, reviewed: &str, fraction: f64| {
+        let progress = mapped_widget(board.widget.upcast_ref(), &|widget: &gtk::Box| {
+            widget.style_context().has_class("review-progress")
+        })
+        .unwrap();
+        for (class, expected) in [
+            ("review-progress-remaining", title),
+            ("review-progress-reviewed", reviewed),
+        ] {
+            let label = mapped_widget(progress.upcast_ref(), &|label: &gtk::Label| {
+                label.style_context().has_class(class)
+            })
+            .unwrap();
+            assert_eq!(label.text().as_str(), expected);
+        }
+        let meter = mapped_widget(progress.upcast_ref(), &|_: &gtk::ProgressBar| true).unwrap();
+        assert_eq!(meter.fraction(), fraction);
+        assert_eq!(
+            progress
+                .style_context()
+                .has_class("review-progress-complete"),
+            fraction == 1.
+        );
+    };
+    assert_progress("3 boxes left", "0/3", 0.);
     let action = || {
         mapped_widget(board.widget.upcast_ref(), &|label: &gtk::Label| {
             label.style_context().has_class("map-code-action")
@@ -203,10 +228,12 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     assert_eq!(approve.label().as_deref(), Some("Approve box"));
     assert!(press(key::space, ModifierType::empty()));
     assert_eq!(approve.label().as_deref(), Some("✓ Box approved"));
+    assert_progress("2 boxes left", "1/3", 1. / 3.);
     wait_frame();
     crate::widgets::capture_window(&app.window, &output.join("box-approved-with-space.png"));
     assert!(press(key::v, ModifierType::empty()));
     assert_eq!(approve.label().as_deref(), Some("Approve box"));
+    assert_progress("3 boxes left", "0/3", 0.);
     approve.clicked();
     assert_eq!(approve.label().as_deref(), Some("✓ Box approved"));
     let viewed = mapped_widget(board.widget.upcast_ref(), &|b: &gtk::Button| {
@@ -249,6 +276,27 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         .is_none()
     );
     crate::widgets::capture_window(&app.window, &output.join("one-step-box-zoomed.png"));
+    let mut newly_approved = Vec::new();
+    while let Some(button) =
+        mapped_widget(board.widget.upcast_ref(), &|button: &gtk::CheckButton| {
+            !button.is_active()
+                && button
+                    .accessible()
+                    .and_then(|item| item.name())
+                    .is_some_and(|name| name.starts_with("Approve box: "))
+        })
+    {
+        assert!(newly_approved.len() < 3);
+        button.set_active(true);
+        assert!(button.is_active());
+        newly_approved.push(button);
+    }
+    assert_progress("✓ All boxes reviewed", "3/3", 1.);
+    wait_frame();
+    crate::widgets::capture_window(&app.window, &output.join("flow-reviewed.png"));
+    for button in newly_approved {
+        button.set_active(false);
+    }
 
     let folders = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
         button.label().as_deref() == Some("Back to folders")

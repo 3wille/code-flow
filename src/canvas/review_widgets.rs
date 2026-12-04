@@ -2,6 +2,63 @@
 use crate::{theme, widgets};
 use gtk::prelude::*;
 
+pub(super) struct ReviewProgress {
+    pub widget: gtk::Box,
+    remaining: gtk::Label,
+    reviewed: gtk::Label,
+    meter: gtk::ProgressBar,
+}
+
+impl ReviewProgress {
+    pub fn new() -> Self {
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        theme::style(&widget, "review-progress");
+        widget.set_valign(gtk::Align::Center);
+        widget.set_size_request(190, -1);
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let remaining = widgets::label("", &["review-progress-remaining"]);
+        let reviewed = widgets::label("", &["review-progress-reviewed"]);
+        header.pack_start(&remaining, true, true, 0);
+        header.pack_end(&reviewed, false, false, 0);
+        let meter = gtk::ProgressBar::new();
+        if let Some(accessible) = meter.accessible() {
+            accessible.set_name("Review progress in this flow");
+        }
+        widget.pack_start(&header, false, false, 0);
+        widget.pack_start(&meter, false, false, 0);
+        Self {
+            widget,
+            remaining,
+            reviewed,
+            meter,
+        }
+    }
+
+    pub fn update(&self, approved: usize, total: usize) {
+        let left = total.saturating_sub(approved);
+        let complete = total > 0 && left == 0;
+        let title = match (total, left) {
+            (0, _) => "No boxes to review".into(),
+            (_, 0) => "✓ All boxes reviewed".into(),
+            (_, 1) => "1 box left".into(),
+            _ => format!("{left} boxes left"),
+        };
+        self.remaining.set_text(&title);
+        self.reviewed.set_text(&format!("{approved}/{total}"));
+        self.widget.set_tooltip_text(Some(&format!(
+            "{approved} of {total} boxes approved in this flow"
+        )));
+        let context = self.widget.style_context();
+        if complete {
+            context.add_class("review-progress-complete");
+        } else {
+            context.remove_class("review-progress-complete");
+        }
+        self.meter
+            .set_fraction(approved as f64 / total.max(1) as f64);
+    }
+}
+
 pub(super) fn approval(name: &str, tooltip: &str) -> gtk::CheckButton {
     let button = gtk::CheckButton::with_label("Approve");
     theme::style(&button, "behavior-approve");

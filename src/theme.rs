@@ -151,7 +151,7 @@ mod tests {
             for (foreground, backgrounds) in [
                 ("text", &["bg", "panel", "raised", "user_bg"][..]),
                 ("text_dim", &["bg", "panel", "raised"]),
-                ("muted", &["bg", "panel", "raised"]),
+                ("muted", &["bg", "panel", "raised", "good_bg"]),
                 ("accent", &["bg", "raised"]),
                 ("selection_fg", &["selection_bg"]),
                 ("on_accent", &["accent_solid"]),

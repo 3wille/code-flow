@@ -1,5 +1,6 @@
 use super::behavior_inspector::BehaviorInspector;
 use super::review_flow::{Graph, ReviewFlow};
+use super::review_widgets::ReviewProgress;
 use super::*;
 use crate::theme;
 
@@ -21,11 +22,10 @@ pub(super) struct BehaviorGraph {
     files: gtk::MenuButton,
     file_items: RefCell<Vec<(usize, gtk::MenuItem)>>,
     count: gtk::Label,
-    box_count: gtk::Label,
+    progress: ReviewProgress,
     pr_count: gtk::Label,
     changed_boxes: gtk::Button,
     evidence_section: RefCell<Option<gtk::Box>>,
-    progress_bar: gtk::ProgressBar,
     box_keys: Vec<(&'static str, gtk::Button)>,
     step_keys: Vec<(bool, gtk::Button)>,
     step_position: gtk::Label,
@@ -150,14 +150,7 @@ impl BehaviorGraph {
         files.set_label("Changed files");
         files.set_tooltip_text(Some("Browse changed files in this flow"));
         toolbar.pack_start(&files, false, false, 0);
-        let totals = gtk::Box::new(V, 2);
-        let box_count = label("", "behavior-box-count");
-        box_count.set_tooltip_text(Some("Approved behavior boxes in the selected flow. Each box can contain several source statements."));
-        let progress_bar = gtk::ProgressBar::new();
-        theme::style(&progress_bar, "behavior-progress");
-        totals.pack_start(&box_count, false, false, 0);
-        totals.pack_start(&progress_bar, false, false, 0);
-        totals.set_valign(gtk::Align::Center);
+        let progress = ReviewProgress::new();
         let count = label("", "behavior-count");
         count.set_tooltip_text(Some("A file counts as viewed when every change is approved. Shared files count once in this flow."));
         let pr_count = label("", "behavior-count");
@@ -178,7 +171,7 @@ impl BehaviorGraph {
         options.set_popover(Some(&popover));
         toolbar.pack_end(&options, false, false, 0);
         toolbar.pack_end(&folders, false, false, 0);
-        toolbar.pack_end(&totals, false, false, 6);
+        toolbar.pack_end(&progress.widget, false, false, 4);
         let controls = gtk::Box::new(H, 2);
         map_tools.pack_start(&label("Flow map", "map-code-map-label"), false, false, 0);
         map_tools.pack_end(&controls, false, false, 0);
@@ -291,11 +284,10 @@ impl BehaviorGraph {
             files,
             file_items: RefCell::default(),
             count,
-            box_count,
+            progress,
             pr_count,
             changed_boxes,
             evidence_section: RefCell::default(),
-            progress_bar,
             box_keys,
             step_keys,
             step_position,
@@ -361,10 +353,7 @@ impl BehaviorGraph {
         if let Some(graph) = &f.graphs[c.graph_group.get()] {
             let total = graph.nodes.len();
             let approved = (0..total).filter(|&i| c.box_approved(i)).count();
-            self.box_count
-                .set_text(&format!("{approved} / {total} boxes approved"));
-            self.progress_bar
-                .set_fraction(approved as f64 / total.max(1) as f64);
+            self.progress.update(approved, total);
         }
     }
 
