@@ -116,6 +116,10 @@ impl BoxNavigation {
         }
     }
 
+    pub fn last(&self) -> Option<usize> {
+        self.review_order.last().copied()
+    }
+
     pub fn next_pending(
         &self,
         current: Option<usize>,
