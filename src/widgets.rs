@@ -236,10 +236,8 @@ pub fn help(parent: &gtk::Window) -> gtk::Window {
             "Review a Flowgen diagram",
             &[
                 ("Ctrl + ← / →", "Open the previous or next flow"),
-                (
-                    "← →",
-                    "Move between boxes at this level or follow a handoff",
-                ),
+                ("→", "Next box in review order"),
+                ("←", "Move to the box on the left"),
                 ("↓ / ↑", "Enter a called box or return to its caller"),
                 (
                     "J / K",

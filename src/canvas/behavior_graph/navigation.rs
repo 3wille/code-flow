@@ -1,5 +1,5 @@
 use super::Graph;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// Locations are (flow, sequence column, call depth, node index). The authored
 /// node array need not be in the order the reviewer reads the diagram.
@@ -22,7 +22,6 @@ pub(super) fn next_changed_box(
 #[derive(Default, Clone)]
 struct Links {
     left: Option<usize>,
-    right: Option<usize>,
     caller: Option<usize>,
     called: Option<usize>,
     // Forward links only. Returning a result does not make the callee a caller.
@@ -32,6 +31,7 @@ struct Links {
 #[derive(Default)]
 pub(super) struct BoxNavigation {
     links: Vec<Links>,
+    review_order: Vec<usize>,
     pub first: Option<usize>,
 }
 
@@ -44,10 +44,13 @@ impl BoxNavigation {
             .map(|(i, n)| (n.id.as_str(), i))
             .collect();
         let mut links = vec![Links::default(); nodes.len()];
+        let mut connections = vec![Vec::new(); nodes.len()];
         // Return-only edges in older diagrams identify the same caller as the
         // corresponding call. If a callee is shared, prefer the closest caller.
         for edge in &graph.edges {
             let (a, b) = (ids[edge.from.as_str()], ids[edge.to.as_str()]);
+            connections[a].push(b);
+            connections[b].push(a);
             if matches!(edge.kind.as_str(), "call" | "handoff")
                 && a != b
                 && !links[a].calls.contains(&b)
@@ -76,22 +79,20 @@ impl BoxNavigation {
                 links[child].caller = Some(parent);
             }
         }
-        // Each sibling band can be traversed end-to-end. Top-level boxes and
-        // unconnected components share a band, so the keyboard can reach both.
+        // The directional caller and sibling controls still use authored connections.
         let mut siblings: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
         for (i, link) in links.iter().enumerate() {
             siblings.entry(link.caller).or_default().push(i);
         }
         let mut first = None;
         for (parent, mut band) in siblings {
-            band.sort_by_key(|&i| (nodes[i].depth, nodes[i].sequence));
+            band.sort_by_key(|&i| (nodes[i].depth, nodes[i].sequence, i));
             if let Some(parent) = parent {
                 links[parent].called = band.first().copied()
             } else {
                 first = band.first().copied()
             }
             for pair in band.windows(2) {
-                links[pair[0]].right = Some(pair[1]);
                 links[pair[1]].left = Some(pair[0]);
             }
         }
@@ -110,21 +111,45 @@ impl BoxNavigation {
             } else {
                 (b, a)
             };
-            links[left].right.get_or_insert(right);
             links[right].left.get_or_insert(left);
         }
-        Self { links, first }
+        let review_order = review_order(graph, &connections, first);
+        Self {
+            links,
+            review_order,
+            first,
+        }
     }
 
     pub fn neighbor(&self, current: usize, direction: &str) -> Option<usize> {
         let link = self.links.get(current)?;
         match direction {
             "left" => link.left,
-            "right" => link.right,
+            "right" => self
+                .review_order
+                .windows(2)
+                .find(|pair| pair[0] == current)
+                .map(|pair| pair[1]),
             "up" => link.caller,
             "down" => link.called,
             _ => None,
         }
+    }
+
+    pub fn next_pending(
+        &self,
+        current: Option<usize>,
+        pending: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        let start = current
+            .and_then(|current| self.review_order.iter().position(|&i| i == current))
+            .map_or(0, |index| index + 1);
+        let (before, after) = self.review_order.split_at(start);
+        after
+            .iter()
+            .chain(before)
+            .copied()
+            .find(|&node| pending(node))
     }
 
     pub fn pending_callee(
@@ -143,6 +168,52 @@ impl BoxNavigation {
             .copied()
             .find(|&i| pending(i))
     }
+}
+
+fn review_order(graph: &Graph, connections: &[Vec<usize>], mut first: Option<usize>) -> Vec<usize> {
+    let position = |index: usize| {
+        let node = &graph.nodes[index];
+        (node.sequence, node.depth, index)
+    };
+    let mut remaining: BTreeSet<_> = (0..graph.nodes.len()).map(position).collect();
+    let mut order = Vec::with_capacity(remaining.len());
+    // Finish the connected part of the graph before reaching unrelated cards.
+    while let Some(start) = first
+        .take()
+        .or_else(|| remaining.first().map(|&(_, _, index)| index))
+    {
+        let mut component = BTreeSet::new();
+        let mut pending = vec![start];
+        while let Some(node) = pending.pop() {
+            let position = position(node);
+            if remaining.remove(&position) {
+                component.insert(position);
+                pending.extend(&connections[node]);
+            }
+        }
+
+        let mut current = position(start);
+        while component.remove(&current) {
+            let (column, depth, index) = current;
+            order.push(index);
+            let Some(&next) = component.iter().min_by_key(|&&(x, y, _)| {
+                if x == column && y > depth {
+                    (0, y, x)
+                } else if x > column && y <= depth {
+                    (1, depth - y, x)
+                } else if x > column {
+                    (2, x, y)
+                } else {
+                    // A connection can point back into an earlier column.
+                    (3, x, y)
+                }
+            }) else {
+                break;
+            };
+            current = next;
+        }
+    }
+    order
 }
 
 #[cfg(test)]
@@ -201,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn walk_calls_siblings_and_a_cross_stack_handoff_in_the_drawn_order() {
+    fn keeps_call_and_left_navigation_with_the_new_review_order() {
         let nodes = [
             ("replace", 3, 2),
             ("ui", 0, 0),
@@ -231,24 +302,54 @@ mod tests {
         let nav = BoxNavigation::new(&graph);
         assert_eq!(nav.first, Some(1));
         assert_eq!(nav.neighbor(1, "up"), None);
-        let mut here = nav.first.unwrap();
-        for (direction, expected) in [
-            ("down", 2),
-            ("right", 3),
-            ("down", 4),
-            ("down", 5),
-            ("right", 6),
-            ("right", 0),
-            ("down", 7),
-            ("up", 0),
-            ("left", 6),
-            ("up", 4),
-            ("up", 3),
-            ("right", 8),
-        ] {
-            here = nav.neighbor(here, direction).unwrap();
-            assert_eq!(here, expected);
-        }
-        assert_eq!(nav.neighbor(here, "right"), None);
+        assert_eq!(nav.neighbor(1, "down"), Some(2));
+        assert_eq!(nav.neighbor(3, "down"), Some(4));
+        assert_eq!(nav.neighbor(4, "down"), Some(5));
+        assert_eq!(nav.neighbor(7, "up"), Some(0));
+        assert_eq!(nav.neighbor(0, "left"), Some(6));
+        assert_eq!(nav.neighbor(6, "up"), Some(4));
+        assert_eq!(nav.neighbor(4, "up"), Some(3));
+        assert_eq!(nav.review_order, [1, 2, 5, 6, 0, 7, 3, 4, 8]);
+    }
+
+    #[test]
+    fn next_goes_down_then_right_then_back_up_before_visiting_separate_cards() {
+        let nodes = [
+            ("aside bottom", 1, 4),
+            ("shallower", 4, 1),
+            ("entry", 0, 0),
+            ("deep right", 2, 3),
+            ("deep", 0, 3),
+            ("aside top", 1, 0),
+            ("middle", 0, 1),
+            ("aside right", 6, 0),
+            ("up one row", 3, 2),
+        ];
+        let edges = [
+            ("call", "entry", "middle"),
+            ("call", "middle", "deep"),
+            ("sequence", "deep", "deep right"),
+            ("return", "deep right", "up one row"),
+            ("handoff", "up one row", "shallower"),
+        ];
+        let graph: Graph = serde_json::from_value(json!({
+            "nodes": nodes.map(|(id, sequence, depth)| json!({
+                "id": id, "title": id, "layer": "", "file": "f", "sequence": sequence,
+                "depth": depth, "anchors": []
+            })),
+            "edges": edges.map(|(kind, from, to)| json!({
+                "kind": kind, "from": from, "to": to, "label": ""
+            }))
+        }))
+        .unwrap();
+        let nav = BoxNavigation::new(&graph);
+        let order: Vec<_> =
+            std::iter::successors(nav.first, |&node| nav.neighbor(node, "right")).collect();
+        assert_eq!(order, [2, 6, 4, 3, 8, 1, 5, 0, 7]);
+        assert_eq!(
+            nav.next_pending(Some(2), |node| [3, 5].contains(&node)),
+            Some(3)
+        );
+        assert_eq!(nav.next_pending(Some(7), |node| node == 2), Some(2));
     }
 }

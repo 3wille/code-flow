@@ -226,8 +226,8 @@ impl BehaviorGraph {
         map_tools.pack_end(&box_nav, false, false, 4);
         let mut box_keys = Vec::new();
         for (key, dir, name) in [
-            ("←", "left", "Previous box"),
-            ("→", "right", "Next box"),
+            ("←", "left", "Box to the left"),
+            ("Next →", "right", "Next box"),
             ("↓", "down", "Called box"),
             ("↑", "up", "Caller box"),
         ] {
@@ -752,19 +752,9 @@ impl BehaviorGraph {
     }
 
     pub(super) fn next_unapproved_box(&self, c: &Canvas) -> Option<usize> {
-        let flow = c.flow.borrow();
-        let graph = flow.as_ref()?.graphs.get(c.graph_group.get())?.as_ref()?;
-        let order = |index: usize| {
-            let node = &graph.nodes[index];
-            (node.sequence, node.depth, index)
-        };
-        let current = self.active_review_box().map(order);
-        (0..graph.nodes.len())
-            .filter(|&node| !c.box_approved(node))
-            .min_by_key(|&node| {
-                let position = order(node);
-                (current.is_some_and(|current| position <= current), position)
-            })
+        self.navigation
+            .borrow()
+            .next_pending(self.active_review_box(), |node| !c.box_approved(node))
     }
 
     pub(super) fn open_next_unapproved_box(&self, c: &Rc<Canvas>) {
