@@ -48,7 +48,12 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     fs::create_dir_all(&output).unwrap();
     let state = backend::state_dir();
     fs::create_dir_all(&state).unwrap();
-    fs::write(state.join("appearance"), "light").unwrap();
+    let theme = if std::env::var_os("CODE_FLOW_TEST_DARK").is_some() {
+        "dark"
+    } else {
+        "light"
+    };
+    fs::write(state.join("appearance"), theme).unwrap();
     gtk::init().unwrap();
     let app = App::new(crate::theme::Appearance::new(true));
     let files = [
@@ -135,6 +140,19 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     };
     assert_code_width();
     assert!(highlighted(&diff(), "flow-current-step"));
+    let view = diff();
+    let buffer = view.buffer().unwrap();
+    let code = buffer
+        .text(&buffer.start_iter(), &buffer.end_iter(), true)
+        .unwrap();
+    let call = code.find("startsWith").unwrap();
+    let at = buffer.iter_at_offset(code[..call].chars().count() as i32);
+    let tags = buffer.tag_table().unwrap();
+    assert!(at.has_tag(&tags.lookup("syntax-call").unwrap()));
+    assert!(at.has_tag(&tags.lookup("add").unwrap()));
+    let definition = code.find("supportsDiscount").unwrap();
+    let at = buffer.iter_at_offset(code[..definition].chars().count() as i32);
+    assert!(at.has_tag(&tags.lookup("syntax-definition").unwrap()));
     board.navigate_step(true);
     assert_eq!(action().text().as_str(), next);
     assert!(highlighted(&diff(), "flow-current-step"));

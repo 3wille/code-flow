@@ -11,6 +11,7 @@ pub(super) struct FileSection {
 pub(super) struct FlowPatch {
     pub content: String,
     pub spans: Vec<(&'static str, i32, i32)>,
+    pub syntax: Vec<super::diff_syntax::Span>,
     pub files: Vec<FileSection>,
     pub file_lines: HashMap<usize, i32>,
     pub patch_lines: HashMap<(usize, usize), i32>,
@@ -28,6 +29,7 @@ impl FlowPatch {
         let mut sections = Vec::new();
         let mut content = String::new();
         let mut spans = Vec::new();
+        let mut syntax = Vec::new();
         let mut line = 0;
         let mut names = HashMap::new();
         for entry in &changes.files {
@@ -94,11 +96,14 @@ impl FlowPatch {
                 }
             }
             let mut in_hunk = false;
+            let base_syntax = super::diff_syntax::Language::from_path(&file.old_path);
+            let head_syntax = super::diff_syntax::Language::from_path(path);
             let mut ranges: Vec<_> = entry.ranges.iter().collect();
             ranges.sort_by_key(|range| rank(entry, range));
             for range in ranges {
                 patch_lines.insert((entry.file, range.start), line);
                 let mut coordinates = HunkCoordinates::default();
+                let mut hunk = super::diff_syntax::Hunk::default();
                 for (offset, raw) in raw_patch_rows(&file.patch[range.clone()], range.start) {
                     let row = widgets::display_text(raw);
                     let row = row.as_ref();
@@ -107,6 +112,9 @@ impl FlowPatch {
                     }
                     if row.starts_with("diff --git ") {
                         in_hunk = false;
+                    }
+                    if row.starts_with("@@ ") && in_hunk {
+                        std::mem::take(&mut hunk).paint(base_syntax, head_syntax, &mut syntax);
                     }
                     in_hunk |= row.starts_with("@@ ");
                     if !in_hunk
@@ -117,6 +125,9 @@ impl FlowPatch {
                         continue;
                     }
                     raw_lines.insert((entry.file, offset), line);
+                    if in_hunk && (base_syntax.is_some() || head_syntax.is_some()) {
+                        hunk.push(line, row);
+                    }
                     let tag = match (in_hunk, row.as_bytes().first()) {
                         (true, Some(b'+')) => "add",
                         (true, Some(b'-')) => "del",
@@ -134,6 +145,7 @@ impl FlowPatch {
                     content.push('\n');
                     line += 1;
                 }
+                hunk.paint(base_syntax, head_syntax, &mut syntax);
             }
             content.push('\n');
             line += 1;
@@ -141,6 +153,7 @@ impl FlowPatch {
         Self {
             content,
             spans,
+            syntax,
             files: sections,
             file_lines,
             patch_lines,

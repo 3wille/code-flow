@@ -64,11 +64,12 @@ impl ChangePane {
         let text = super::patch_view::text();
         text.set_left_margin(8);
         text.set_right_margin(8);
+        text.set_pixels_below_lines(2);
         let path = crate::backend::state_dir().join("flow-code-font-size");
         let size = std::fs::read_to_string(&path)
             .ok()
             .and_then(|value| value.trim().parse::<i32>().ok())
-            .unwrap_or(13)
+            .unwrap_or(14)
             .clamp(8, 24);
         let size_control = gtk::SpinButton::with_range(8., 24., 1.);
         size_control.set_value(size.into());
@@ -137,6 +138,8 @@ impl ChangePane {
             style_step(text, &step_tag);
             style_step(text, &excerpt_tag);
         });
+        super::diff_syntax::style(&text);
+        text.connect_style_updated(super::diff_syntax::style);
         let scroll = widgets::scroll(&text);
         scroll.set_overlay_scrolling(false);
         let selection_drag = super::code_selection::bind(&text);
@@ -248,6 +251,7 @@ impl ChangePane {
         for (tag, start, end) in spans {
             buffer.apply_tag_by_name(tag, &buffer.iter_at_line(start), &buffer.iter_at_line(end));
         }
+        super::diff_syntax::apply(&buffer, patch.syntax);
         let restore = previous
             .and_then(|(file, delta)| file_lines.get(&file).map(|start| start + delta))
             .unwrap_or(0);

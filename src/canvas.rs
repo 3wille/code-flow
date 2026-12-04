@@ -5,6 +5,7 @@ mod behavior_inspector;
 mod box_review;
 mod change_pane;
 mod code_selection;
+mod diff_syntax;
 mod flow_changes;
 mod flow_patch;
 mod review_widgets;

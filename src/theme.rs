@@ -165,9 +165,34 @@ mod tests {
                 ("current_fg", &["current_bg"]),
                 ("flow_step_fg", &["flow_step_bg"]),
                 ("node", &["panel"]),
+                ("add_fg", &["syntax_add_bg"]),
+                ("del_fg", &["syntax_del_bg"]),
             ] {
                 for bg in backgrounds {
                     let (a, b) = (colors[foreground], colors[bg]);
+                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(ratio >= 4.5, "{foreground} on {bg}: {ratio:.2}:1");
+                }
+            }
+            for token in [
+                "source",
+                "keyword",
+                "definition",
+                "call",
+                "constant",
+                "type",
+                "string",
+                "comment",
+            ] {
+                let foreground = format!("syntax_{token}");
+                for bg in [
+                    "bg",
+                    "panel",
+                    "syntax_add_bg",
+                    "syntax_del_bg",
+                    "flow_step_bg",
+                ] {
+                    let (a, b) = (colors[foreground.as_str()], colors[bg]);
                     let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
                     assert!(ratio >= 4.5, "{foreground} on {bg}: {ratio:.2}:1");
                 }

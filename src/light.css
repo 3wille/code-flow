@@ -27,6 +27,16 @@
 @define-color cf_add_fg #15532a;
 @define-color cf_del_bg #ffe6e6;
 @define-color cf_del_fg #83232e;
+@define-color cf_syntax_add_bg #edf7ee;
+@define-color cf_syntax_del_bg #fff0ef;
+@define-color cf_syntax_source #202732;
+@define-color cf_syntax_keyword #733599;
+@define-color cf_syntax_definition #124c92;
+@define-color cf_syntax_call #185a91;
+@define-color cf_syntax_constant #82400c;
+@define-color cf_syntax_type #075b60;
+@define-color cf_syntax_string #346330;
+@define-color cf_syntax_comment #4d5968;
 @define-color cf_hunk_bg #e9f0fb;
 @define-color cf_hunk_fg #154a89;
 @define-color cf_hit_bg #fff1ac;
