@@ -78,7 +78,7 @@ fn place_evidence(
     toolbar.pack_start(&header, false, false, 0);
     let approve_selected = crate::widgets::button("Approve selected (0)");
     approve_selected.set_sensitive(false);
-    approve_selected.set_tooltip_text(Some("Approve the selected blocks (V)"));
+    approve_selected.set_tooltip_text(Some("Approve the selected blocks (Space or V)"));
     toolbar.pack_start(&approve_selected, false, false, 0);
     section.pack_start(&toolbar, false, false, 0);
     let direct: usize = changes.files.iter().map(|f| f.direct_lines).sum();
@@ -173,6 +173,7 @@ fn place_evidence(
                     graph.focus_evidence(&c);
                 }
             }
+            BehaviorGraph::focus_map_after_pointer_selection(&c);
         }));
         file_header.pack_start(&select, false, false, 0);
         file_header.pack_start(&name, true, true, 0);
@@ -242,6 +243,7 @@ fn place_evidence(
                 c.focus_evidence_file(id);
                 c.evidence_excerpt.set(Some((id, offset)));
                 c.changes.reveal_patch(id, offset, &rows);
+                BehaviorGraph::focus_map_after_pointer_selection(&c);
             }));
             patches.pack_start(&button, false, false, 0);
         }

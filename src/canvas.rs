@@ -5,6 +5,7 @@ mod behavior_inspector;
 mod box_review;
 mod change_pane;
 mod code_selection;
+mod definition_view;
 mod diff_syntax;
 mod flow_changes;
 mod flow_patch;
@@ -73,6 +74,7 @@ pub struct Canvas {
     pub scroll: gtk::ScrolledWindow,
     board: RefCell<gtk::Layout>,
     preview: gtk::DrawingArea,
+    feedback: review_widgets::ReviewFeedback,
     zoom_animation: zoom::ZoomAnimation,
     spec: gtk::ToggleButton,
     info: gtk::Label,
@@ -214,6 +216,7 @@ impl Canvas {
             changes,
             detail,
             map_tools,
+            feedback,
         } = surface::ReviewViewport::new(&widget);
         let natural_sizes = render::NaturalSizes::new(files.len());
         let canvas = Rc::new(Self {
@@ -222,6 +225,7 @@ impl Canvas {
             scroll,
             board: RefCell::new(board),
             preview,
+            feedback,
             zoom_animation: zoom::ZoomAnimation::default(),
             spec,
             info,
@@ -283,6 +287,7 @@ impl Canvas {
             &picker,
         );
         let _ = canvas.graph.set(graph);
+        canvas.changes.bind_definition(&canvas, head);
         let update_links = glib::clone!(@weak canvas, @weak related => move |picker: &gtk::ComboBoxText| {
             let menu = gtk::Menu::new();
             let flow = canvas.flow.borrow();

@@ -38,6 +38,22 @@ Point `CODE_FLOW_REVIEW_ROOT` at a separate review clone and set a separate `XDG
 - On macOS, set the same desktop ID and window title, then run `./install-macos.sh "$HOME/Applications/Code Flow Map + Code.app"`.
 - On Windows, pass `-Name 'Code Flow Map + Code' -WindowTitle 'Code Flow — Map + Code'` to `install-windows.ps1` with the usual GTK prefix.
 
+### Go to definition
+
+Ctrl-click a JavaScript or TypeScript symbol in the right-hand diff on Windows or Linux. On macOS, use Cmd-click. Code Flow opens the definition from the checked-out revision in a separate window. The gesture works on added and unchanged lines.
+
+Install the TypeScript compiler once for Code Flow. This setup uses Node and npm and installs into Code Flow's data directory, outside the review clone.
+
+```sh
+npm install --prefix "${XDG_DATA_HOME:-$HOME/.local/share}/code-flow/typescript" --ignore-scripts --no-audit --no-fund typescript@5.9.3
+```
+
+```powershell
+npm install --prefix (Join-Path $env:LOCALAPPDATA 'Code Flow/typescript') --ignore-scripts --no-audit --no-fund typescript@5.9.3
+```
+
+If you already maintain a trusted TypeScript installation, set `CODE_FLOW_TYPESCRIPT` to its `lib/typescript.js` before installing the desktop launcher.
+
 ### Windows (x64)
 
 Install Git for Windows, the GitHub CLI, Node.js, Rust via rustup, and MSYS2. In the MSYS2 terminal install the native GTK runtime and compiler:
@@ -64,8 +80,8 @@ Use **Light mode** in the upper-right corner of either window to switch the appe
 
 - Type part of a branch name, select a recent review, or enter a PR number. **Refresh** fetches branches on the overview. Inside a diff map or flow it reloads the open comparison and shows new changes in the current layout. An unchanged comparison keeps your place. Branches without a PR have an editable comparison base.
 - Pan with two-finger scrolling or the middle mouse button. A drag updates the horizontal and vertical scroll offsets together on the GTK frame clock. Card layout and text buffers stay in place during panning.
-- Use Ctrl/Cmd + scroll or pinch to zoom around the pointer or gesture center. The zoom controls use the middle of the viewport. **Fit all** shows the board at a reduced scale. Double-click diff text to select a word. Hold **Ctrl** and double-click a file title or its diff to center the card at a minimum of 100%.
-- Left and Right move one populated column at a time and keep your place vertically. Up and Down step through files in the current column. The same arrows select the same files after zooming or panning. Shift + arrow glides by 40% of the viewport while keeping the selected file. Repeated presses adjust the destination during the glide. The app honors the desktop’s reduced-motion setting. **V** or the **Viewed** checkbox marks the file and selects the next unviewed file below it in that column. Selection stays on the file when you unmark it or reach the last unviewed file. Markers survive unrelated commits and expire when the file changes.
+- Use Ctrl/Cmd + scroll or pinch to zoom around the pointer or gesture center. The zoom controls use the middle of the viewport. **Fit all** shows the board at a reduced scale. Double-click a flow box title, its step, or a file title to zoom and center it. Double-click diff text to select a word. Hold **Ctrl** and double-click a file title or its diff to center the card at a minimum of 100%.
+- Left and Right move one populated column at a time and keep your place vertically. Up and Down step through files in the current column. The same arrows select the same files after zooming or panning. Shift + arrow glides by 40% of the viewport while keeping the selected file. Repeated presses adjust the destination during the glide. The app honors the desktop’s reduced-motion setting. **Space**, **V**, or the **Viewed** checkbox marks the file and selects the next unviewed file below it in that column. Selection stays on the file when you unmark it or reach the last unviewed file. Markers survive unrelated commits and expire when the file changes.
 - **Hide specs** filters test cards from the map and its search and progress counts. Ctrl/Cmd + F searches displayed diffs. Select patch text to attach that exact selection to a chat.
 - The **Files** tab jumps to files. **Conversations** reads GitHub comments, reviews and thread replies. Hide and Unhide affect the local view. **Notes** saves formatted text per PR across commits.
 - Ctrl/Cmd + B toggles the sidebar. Press **?** for shortcuts. Code Flow remembers sidebar visibility and recently opened reviews.
@@ -93,11 +109,11 @@ Use **← / →** to move between boxes at the same level or follow a handoff. *
 
 When Flowgen identifies the statement behind a connection, its destination appears on that step with an outgoing arrow. Hover the step to trace all its connections, or hover a destination to trace just that route. Click the destination to jump to its box. A case can lead to several calls. Connections authored for a whole box keep their box-level arrows.
 
-Press **V** to approve the selected box. Its header shows the checkmark and the flow toolbar counts approved boxes. Press **V** again to undo. A box credits the changed lines represented by its steps in its source file. Overlapping lines count once toward the file. Linked tests, translations and other evidence can be opened and reviewed separately.
+Press **Space** or **V** to approve the selected box. Its header shows the checkmark and the flow toolbar counts approved boxes. Press either key again to undo. A box credits the changed lines represented by its steps in its source file. Overlapping lines count once toward the file. Linked tests, translations and other evidence can be opened and reviewed separately.
 
 Read remaining edits in **Other changes** and approve them on their file blocks. The right pane shows all changes in the flow and highlights the selected diagram step or excerpt. A file reaches **Viewed** when all its changes are covered. Progress is saved locally. Earlier approvals carry forward, and boxes get a checkmark when you explicitly approve them.
 
-After a push, **Refresh** keeps box approvals where Code Flow can match the reviewed operation, its source and its outgoing connections. **Review 2 changed boxes**, for example, takes you to the first pending box across all flows. **Since your review** shows the source edits since you last approved that box when both versions are available. Press **V** to approve it and the queue count drops. An approved caller can show **Called box changed**. Click it to inspect the callee. New boxes and uncertain matches stay open. For source where Code Flow cannot identify a declaration, it compares the whole file.
+After a push, **Refresh** keeps box approvals where Code Flow can match the reviewed operation, its source and its outgoing connections. **Review 2 changed boxes**, for example, takes you to the first pending box across all flows. **Since your review** shows the source edits since you last approved that box when both versions are available. Press **Space** or **V** to approve it and the queue count drops. An approved caller can show **Called box changed**. Click it to inspect the callee. New boxes and uncertain matches stay open. For source where Code Flow cannot identify a declaration, it compares the whole file.
 
 Clear **Use Pi** for the deterministic rules view. Tracked Flowgen diagrams with source anchors use the same interactive graph. Legacy exports and plain rules retain their file-based layout. **Back to folders** opens the folder map.
 

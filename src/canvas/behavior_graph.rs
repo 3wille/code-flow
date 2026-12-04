@@ -1,5 +1,6 @@
 use super::behavior_inspector::BehaviorInspector;
 use super::review_flow::{Graph, ReviewFlow};
+use super::review_widgets::ReviewProgress;
 use super::*;
 use crate::theme;
 
@@ -16,16 +17,17 @@ pub(super) struct BehaviorGraph {
     map_tools: gtk::Box,
     legacy: [gtk::Box; 3],
     picker: gtk::ComboBoxText,
+    flow_position: gtk::Label,
+    next_flow: gtk::Button,
     legacy_picker: gtk::ComboBoxText,
     description: gtk::Label,
     files: gtk::MenuButton,
     file_items: RefCell<Vec<(usize, gtk::MenuItem)>>,
     count: gtk::Label,
-    box_count: gtk::Label,
+    progress: ReviewProgress,
     pr_count: gtk::Label,
     changed_boxes: gtk::Button,
     evidence_section: RefCell<Option<gtk::Box>>,
-    progress_bar: gtk::ProgressBar,
     box_keys: Vec<(&'static str, gtk::Button)>,
     step_keys: Vec<(bool, gtk::Button)>,
     step_position: gtk::Label,
@@ -141,23 +143,24 @@ impl BehaviorGraph {
         picker.set_tooltip_text(Some("Choose a flow"));
         for cell in picker.cells() {
             if let Ok(text) = cell.downcast::<gtk::CellRendererText>() {
-                text.set_max_width_chars(58);
+                text.set_max_width_chars(44);
                 text.set_ellipsize(pango::EllipsizeMode::End);
             }
         }
+        let flow_position = label("", "flow-position");
+        flow_position.set_no_show_all(true);
+        toolbar.pack_start(&flow_position, false, false, 0);
         toolbar.pack_start(&picker, false, false, 0);
+        let next_flow = gtk::Button::with_label("Next flow →");
+        next_flow.set_no_show_all(true);
+        next_flow
+            .connect_clicked(glib::clone!(@weak c => move |_| { c.open_next_unreviewed_flow(); }));
+        toolbar.pack_start(&next_flow, false, false, 0);
         let files = gtk::MenuButton::new();
         files.set_label("Changed files");
         files.set_tooltip_text(Some("Browse changed files in this flow"));
         toolbar.pack_start(&files, false, false, 0);
-        let totals = gtk::Box::new(V, 2);
-        let box_count = label("", "behavior-box-count");
-        box_count.set_tooltip_text(Some("Approved behavior boxes in the selected flow. Each box can contain several source statements."));
-        let progress_bar = gtk::ProgressBar::new();
-        theme::style(&progress_bar, "behavior-progress");
-        totals.pack_start(&box_count, false, false, 0);
-        totals.pack_start(&progress_bar, false, false, 0);
-        totals.set_valign(gtk::Align::Center);
+        let progress = ReviewProgress::new();
         let count = label("", "behavior-count");
         count.set_tooltip_text(Some("A file counts as viewed when every change is approved. Shared files count once in this flow."));
         let pr_count = label("", "behavior-count");
@@ -178,7 +181,7 @@ impl BehaviorGraph {
         options.set_popover(Some(&popover));
         toolbar.pack_end(&options, false, false, 0);
         toolbar.pack_end(&folders, false, false, 0);
-        toolbar.pack_end(&totals, false, false, 6);
+        toolbar.pack_end(&progress.widget, false, false, 4);
         let controls = gtk::Box::new(H, 2);
         map_tools.pack_start(&label("Flow map", "map-code-map-label"), false, false, 0);
         map_tools.pack_end(&controls, false, false, 0);
@@ -231,6 +234,7 @@ impl BehaviorGraph {
             let button = nav_key(key, name);
             button.connect_clicked(glib::clone!(@weak c => move |_| {
                 if let Some(g) = c.behavior() { g.navigate(&c, dir); }
+                Self::focus_map_after_pointer_selection(&c);
             }));
             box_nav.pack_start(&button, false, false, 0);
             box_keys.push((dir, button));
@@ -246,6 +250,7 @@ impl BehaviorGraph {
             let button = nav_key(key, name);
             button.connect_clicked(glib::clone!(@weak c => move |_| {
                 if let Some(g) = c.behavior() {g.navigate_step(&c,forward);}
+                Self::focus_map_after_pointer_selection(&c);
             }));
             c.changes
                 .focus
@@ -284,16 +289,17 @@ impl BehaviorGraph {
             map_tools: map_tools.clone(),
             legacy,
             picker,
+            flow_position,
+            next_flow,
             legacy_picker: legacy_picker.clone(),
             description,
             files,
             file_items: RefCell::default(),
             count,
-            box_count,
+            progress,
             pr_count,
             changed_boxes,
             evidence_section: RefCell::default(),
-            progress_bar,
             box_keys,
             step_keys,
             step_position,
@@ -330,6 +336,14 @@ impl BehaviorGraph {
     pub(super) fn update_count(&self, c: &Canvas) {
         let flow = c.flow.borrow();
         let Some(f) = flow.as_ref() else { return };
+        let current = c.graph_group.get();
+        let next = c.next_unreviewed_flow();
+        self.flow_position.set_visible(f.titles.len() > 1);
+        self.flow_position
+            .set_text(&format!("Flow {} of {}", current + 1, f.titles.len()));
+        self.next_flow.set_visible(next.is_some());
+        self.next_flow
+            .set_tooltip_text(next.as_ref().map(|(_, title)| title.as_str()));
         let ids = self.file_indices(c, f);
         self.files.set_label(&format!("{} files", ids.len()));
         let seen = c.review.viewed.borrow();
@@ -359,10 +373,13 @@ impl BehaviorGraph {
         if let Some(graph) = &f.graphs[c.graph_group.get()] {
             let total = graph.nodes.len();
             let approved = (0..total).filter(|&i| c.box_approved(i)).count();
-            self.box_count
-                .set_text(&format!("{approved} / {total} boxes approved"));
-            self.progress_bar
-                .set_fraction(approved as f64 / total.max(1) as f64);
+            self.progress.update(approved, total);
+            let style = self.next_flow.style_context();
+            if approved == total && next.is_some() {
+                style.add_class("flow-next-ready");
+            } else {
+                style.remove_class("flow-next-ready");
+            }
         }
     }
 
@@ -537,6 +554,9 @@ impl BehaviorGraph {
             && !self.inspector.showing_revision();
         let cards = self.cards.borrow();
         let picked = target.and_then(|(n, a)| cards.get(n).map(|card| (a, card.rows.len())));
+        let single_step = inspecting_step && picked.is_some_and(|(_, len)| len == 1);
+        c.changes.focus.navigation.set_no_show_all(single_step);
+        c.changes.focus.navigation.set_visible(!single_step);
         let position = match picked {
             Some((a, len)) if inspecting_step => format!("{} / {len}", a + 1),
             _ => String::new(),
@@ -563,7 +583,7 @@ impl BehaviorGraph {
             }
             for (a, row) in card.rows.iter().enumerate() {
                 let ctx = row.style_context();
-                if inspecting_step && target == Some((n, a)) {
+                if inspecting_step && card.rows.len() > 1 && target == Some((n, a)) {
                     ctx.add_class("behavior-selected")
                 } else {
                     ctx.remove_class("behavior-selected")
@@ -731,6 +751,29 @@ impl BehaviorGraph {
         self.selected.get().map(|(node, _)| node)
     }
 
+    pub(super) fn next_unapproved_box(&self, c: &Canvas) -> Option<usize> {
+        let flow = c.flow.borrow();
+        let graph = flow.as_ref()?.graphs.get(c.graph_group.get())?.as_ref()?;
+        let order = |index: usize| {
+            let node = &graph.nodes[index];
+            (node.sequence, node.depth, index)
+        };
+        let current = self.active_review_box().map(order);
+        (0..graph.nodes.len())
+            .filter(|&node| !c.box_approved(node))
+            .min_by_key(|&node| {
+                let position = order(node);
+                (current.is_some_and(|current| position <= current), position)
+            })
+    }
+
+    pub(super) fn open_next_unapproved_box(&self, c: &Rc<Canvas>) {
+        if let Some(node) = self.next_unapproved_box(c) {
+            self.select(c, node, 0, true);
+            Self::focus_map_after_pointer_selection(c);
+        }
+    }
+
     pub(super) fn chat_source_line(&self, c: &Canvas) -> Option<usize> {
         let (node, step) = self.selected.get()?;
         let flow = c.flow.borrow();
@@ -787,9 +830,69 @@ impl BehaviorGraph {
         c.render();
         c.after_layout(move |c| c.pan_to(point));
     }
+
+    fn zoom_to_box(&self, c: &Rc<Canvas>, node: usize, step: usize) {
+        let group = c.graph_group.get();
+        c.invalidate_camera_restore();
+        self.select(c, node, step, false);
+        let zoom = c.zoom.get().max(super::input::ITEM_FOCUS_ZOOM);
+        if zoom > c.zoom.get() {
+            c.zoom.set(zoom);
+            c.render();
+        }
+        c.focus_map();
+        c.after_layout(move |c| {
+            if c.graph_group.get() == group {
+                if let Some(card) = c
+                    .behavior()
+                    .and_then(|g| g.cards.borrow().get(node).map(|card| card.rect))
+                {
+                    c.center_rect(card);
+                }
+            }
+        });
+    }
 }
 
 impl Canvas {
+    pub(super) fn next_unreviewed_flow(&self) -> Option<(usize, String)> {
+        let flow = self.flow.borrow();
+        let flow = flow.as_ref()?;
+        let current = self.graph_group.get();
+        let approved = self.review.approved_boxes.borrow();
+        let (group, _) = flow
+            .box_reviews
+            .iter()
+            .enumerate()
+            .filter(|(index, boxes)| {
+                *index != current && boxes.iter().any(|b| !approved.contains(&b.key))
+            })
+            .min_by_key(|(index, _)| (*index <= current, *index))?;
+        let title = &flow.titles[group];
+        Some((
+            group,
+            title
+                .split_once(" · ")
+                .map_or(title.as_str(), |(text, _)| text)
+                .into(),
+        ))
+    }
+
+    pub(super) fn open_next_unreviewed_flow(self: &Rc<Self>) {
+        if let (Some((group, _)), Some(graph)) = (self.next_unreviewed_flow(), self.graph.get()) {
+            graph.legacy_picker.set_active(Some(group as u32));
+            if let Some(graph) = self.behavior() {
+                if graph
+                    .active_review_box()
+                    .is_none_or(|node| self.box_approved(node))
+                {
+                    graph.open_next_unapproved_box(self);
+                }
+            }
+            self.focus_map();
+        }
+    }
+
     pub(super) fn focused_review_file(&self) -> Option<usize> {
         if let Some((group, file)) = self.evidence_focus.get() {
             if group == self.graph_group.get() {
@@ -925,6 +1028,7 @@ impl Canvas {
     }
 
     pub(super) fn change_graph(self: &Rc<Self>) {
+        self.feedback.clear();
         self.evidence_shortcut.take();
         self.clear_evidence_focus();
         if let Some(g) = self.graph.get() {

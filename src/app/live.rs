@@ -40,6 +40,18 @@ fn highlighted(view: &gtk::TextView, name: &str) -> bool {
     line.has_tag(&tag)
 }
 
+fn double_click(widget: &impl IsA<gtk::Widget>) {
+    use glib::translate::{ToGlibPtr, ToGlibPtrMut};
+
+    let mut event = gdk::Event::new(gdk::EventType::DoubleButtonPress);
+    unsafe {
+        let raw: *mut gdk::ffi::GdkEvent = event.to_glib_none_mut().0;
+        (*raw).button.button = 1;
+        (*raw).button.window = widget.window().unwrap().to_glib_full();
+    }
+    assert!(widget.emit_by_name::<bool>("button-press-event", &[&event]));
+}
+
 #[test]
 #[ignore = "requires a visible GTK desktop and a capture directory"]
 fn map_and_code_keeps_the_action_with_its_diff() {
@@ -60,6 +72,7 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         "Editor/BalanceBlock/index.tsx",
         "document/italianInvoiceDiscount.ts",
         "pdf/generatePdfBlocks.ts",
+        "pdf/finishPreview.ts",
     ];
     let patch = "@@ -270,3 +270,5 @@ BalanceBlock\n   return (\n-    <BalanceRow key={key} />\n+    <Fragment key={key}>\n+      <BalanceRow />\n+      {showHint && <DiscountHint />}\n+    </Fragment>\n   )\n";
     let helper = "@@ -10,2 +10,3 @@\n export function supportsDiscount(document) {\n+  return document.taxType.startsWith('IT-')\n }\n";
@@ -86,7 +99,7 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     let next = "Check whether the document qualifies for the hint.";
     let bundle = json!({"format":"flowgen-pr-review-v1","head":head,"merge":base,
     "flows":[{"title":"Read the discount hint in the price block","description":"The editor still shows one discount. The hint explains what changes in the PDF.",
-        "steps":[{"purpose":"Review the discount hint","files":files,"node":"hint"}],
+        "steps":[{"purpose":"Review the discount hint","files":&files[..3],"node":"hint"}],
         "graph":{"nodes":[
             {"id":"hint","title":"Show the discount hint","file":files[0],"layer":"Editor","depth":0,"sequence":0,
              "summary":"The editor still shows one discount. The hint explains what changes in the PDF.",
@@ -96,6 +109,16 @@ fn map_and_code_keeps_the_action_with_its_diff() {
             {"id":"pdf","title":"Prepare the PDF positions","file":files[2],"layer":"PDF preview","depth":0,"sequence":1,
              "anchors":[{"line":11,"kind":"return","show":"Prepare the discount positions for the PDF."}]}
         ],"edges":[{"from":"hint","to":"check","kind":"call","label":"Check eligibility","fromAnchor":1}]}
+    },{
+        "title":"Finish the PDF preview",
+        "steps":[{"purpose":"Finish the preview","files":[files[3]],"node":"finish"}],
+        "graph":{"nodes":[{
+            "id":"finish","title":"Finish the preview","file":files[3],"layer":"PDF preview","depth":0,"sequence":0,
+            "anchors":[{"line":11,"kind":"return","show":"Show the completed preview."}]
+        },{
+            "id":"check-preview","title":"Check the preview","file":files[3],"layer":"PDF preview","depth":0,"sequence":1,
+            "anchors":[{"line":10,"kind":"call","show":"Check which document is open."}]
+        }],"edges":[]}
     }]});
     app.selection.replace(Some((String::new(),Some(json!({"number":27698,"title":"Explain the discount in PDF preview","headRefOid":head,"baseRefOid":base,"state":"OPEN","changedFiles":3})))));
     app.show_overview();
@@ -120,6 +143,77 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     until("show the flow map", 10, || app.map_visible());
     wait_frame();
     let board = app.board.borrow().clone().unwrap();
+    let assert_progress = |title: &str, reviewed: &str, fraction: f64| {
+        let progress = mapped_widget(board.widget.upcast_ref(), &|widget: &gtk::Box| {
+            widget.style_context().has_class("review-progress")
+        })
+        .unwrap();
+        for (class, expected) in [
+            ("review-progress-remaining", title),
+            ("review-progress-reviewed", reviewed),
+        ] {
+            let label = mapped_widget(progress.upcast_ref(), &|label: &gtk::Label| {
+                label.style_context().has_class(class)
+            })
+            .unwrap();
+            assert_eq!(label.text().as_str(), expected);
+        }
+        let meter = mapped_widget(progress.upcast_ref(), &|_: &gtk::ProgressBar| true).unwrap();
+        assert_eq!(meter.fraction(), fraction);
+        assert_eq!(
+            progress
+                .style_context()
+                .has_class("review-progress-complete"),
+            fraction == 1.
+        );
+    };
+    let feedback = |message: &str| {
+        mapped_widget(board.widget.upcast_ref(), &|label: &gtk::Label| {
+            label.style_context().has_class("review-feedback") && label.text().as_str() == message
+        })
+        .and_then(|label| label.parent().and_downcast::<gtk::Revealer>())
+    };
+    let next_box = || {
+        mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+            button.label().as_deref() == Some("Next box →")
+        })
+    };
+    let assert_flow_position = |expected| {
+        let label = mapped_widget(board.widget.upcast_ref(), &|label: &gtk::Label| {
+            label.style_context().has_class("flow-position")
+        })
+        .unwrap();
+        assert_eq!(label.text().as_str(), expected);
+    };
+    assert_flow_position("Flow 1 of 2");
+    let toolbar_next = || {
+        mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+            button.label().as_deref() == Some("Next flow →")
+                && !button
+                    .parent()
+                    .is_some_and(|parent| parent.style_context().has_class("map-code-footer"))
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        toolbar_next().tooltip_text().as_deref(),
+        Some("Finish the PDF preview")
+    );
+    toolbar_next().clicked();
+    assert_flow_position("Flow 2 of 2");
+    assert!(board.navigate_flow(false));
+    assert_flow_position("Flow 1 of 2");
+    let footer_next = || {
+        mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+            button.label().as_deref() == Some("Next flow →")
+                && button
+                    .parent()
+                    .is_some_and(|parent| parent.style_context().has_class("map-code-footer"))
+        })
+    };
+    assert!(footer_next().is_none());
+    assert!(next_box().is_none());
+    assert_progress("3 boxes left", "0/3", 0.);
     let action = || {
         mapped_widget(board.widget.upcast_ref(), &|label: &gtk::Label| {
             label.style_context().has_class("map-code-action")
@@ -165,6 +259,52 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         b.label().as_deref() == Some("Approve box")
     })
     .unwrap();
+    assert_eq!(
+        approve.tooltip_text().as_deref(),
+        Some("Approve this box or undo approval (Space or V)")
+    );
+    let press = |key: gdk::keys::Key, modifiers: ModifierType| {
+        use glib::translate::{IntoGlib, ToGlibPtr};
+
+        let event = gdk::Event::new(gdk::EventType::KeyPress);
+        unsafe {
+            let raw: *mut gdk::ffi::GdkEvent = event.to_glib_none().0;
+            (*raw).key.keyval = *key;
+            (*raw).key.state = modifiers.into_glib();
+        }
+        let event = event.downcast::<gdk::EventKey>().unwrap();
+        app.shortcut(&event)
+    };
+    app.pr.grab_focus();
+    assert_eq!(app.window.focused_widget(), Some(app.pr.clone().upcast()));
+    assert!(!press(key::space, ModifierType::empty()));
+    approve.grab_focus();
+    assert!(!press(key::space, ModifierType::empty()));
+    view.grab_focus();
+    assert!(!press(key::space, ModifierType::SHIFT_MASK));
+    assert_eq!(approve.label().as_deref(), Some("Approve box"));
+    assert!(press(key::space, ModifierType::empty()));
+    assert_eq!(approve.label().as_deref(), Some("✓ Box approved"));
+    assert_progress("2 boxes left", "1/3", 1. / 3.);
+    wait_frame();
+    assert!(feedback("✓ Box checked off").unwrap().reveals_child());
+    crate::widgets::capture_window(&app.window, &output.join("box-approved-with-space.png"));
+    next_box().unwrap().clicked();
+    assert_eq!(
+        action().text().as_str(),
+        "Check which VAT type the document uses."
+    );
+    assert!(next_box().is_none());
+    let original = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+        button.accessible().and_then(|item| item.name()).as_deref()
+            == Some("Select box: Show the discount hint")
+    })
+    .unwrap();
+    original.clicked();
+    view.grab_focus();
+    assert!(press(key::v, ModifierType::empty()));
+    assert_eq!(approve.label().as_deref(), Some("Approve box"));
+    assert_progress("3 boxes left", "0/3", 0.);
     approve.clicked();
     assert_eq!(approve.label().as_deref(), Some("✓ Box approved"));
     let viewed = mapped_widget(board.widget.upcast_ref(), &|b: &gtk::Button| {
@@ -178,6 +318,131 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     };
     viewed.clicked();
     assert_eq!(viewed.label().as_deref(), Some(expected));
+
+    app.toggle_sidebar();
+    wait_frame();
+    let single_step = || {
+        mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+            button.accessible().and_then(|item| item.name()).as_deref()
+                == Some("Check which VAT type the document uses.")
+        })
+        .unwrap()
+    };
+    double_click(&single_step());
+    wait_frame();
+    assert_eq!(
+        action().text().as_str(),
+        "Check which VAT type the document uses."
+    );
+    assert!(highlighted(&diff(), "flow-current-step"));
+    let step = single_step();
+    assert!(!step.style_context().has_class("behavior-selected"));
+    let card = step.parent().unwrap();
+    assert!(card.style_context().has_class("behavior-current-box"));
+    assert!(card.allocated_width() >= 490);
+    assert!(
+        mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+            button.tooltip_text().as_deref() == Some("Next step")
+        })
+        .is_none()
+    );
+    crate::widgets::capture_window(&app.window, &output.join("one-step-box-zoomed.png"));
+    let mut newly_approved = Vec::new();
+    while let Some(button) =
+        mapped_widget(board.widget.upcast_ref(), &|button: &gtk::CheckButton| {
+            !button.is_active()
+                && button
+                    .accessible()
+                    .and_then(|item| item.name())
+                    .is_some_and(|name| name.starts_with("Approve box: "))
+        })
+    {
+        assert!(newly_approved.len() < 3);
+        button.set_active(true);
+        assert!(button.is_active());
+        newly_approved.push(button.accessible().unwrap().name().unwrap());
+    }
+    assert_progress("✓ All boxes reviewed", "3/3", 1.);
+    assert!(next_box().is_none());
+    assert!(toolbar_next().style_context().has_class("flow-next-ready"));
+    wait_frame();
+    assert!(feedback("✦ Flow done. Next flow is ready.")
+        .unwrap()
+        .reveals_child());
+    crate::widgets::capture_window(&app.window, &output.join("flow-reviewed.png"));
+    assert_flow_position("Flow 1 of 2");
+    footer_next().unwrap().clicked();
+    assert_flow_position("Flow 2 of 2");
+    assert_eq!(action().text().as_str(), "Show the completed preview.");
+    assert!(footer_next().is_none());
+    assert!(board.navigate_flow(false));
+    assert_flow_position("Flow 1 of 2");
+    for name in newly_approved {
+        let button = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::CheckButton| {
+            button.accessible().and_then(|item| item.name()).as_ref() == Some(&name)
+        })
+        .unwrap();
+        button.set_active(false);
+    }
+
+    let folders = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+        button.label().as_deref() == Some("Back to folders")
+    })
+    .unwrap();
+    folders.clicked();
+    until("folder map", 10, || !board.shows_flow());
+    board.set_zoom(0.75);
+    wait_frame();
+    let file_title = || {
+        mapped_widget(board.widget.upcast_ref(), &|title: &gtk::EventBox| {
+            title
+                .child()
+                .and_downcast::<gtk::Label>()
+                .is_some_and(|label| label.text().ends_with("generatePdfBlocks.ts"))
+        })
+        .unwrap()
+    };
+    double_click(&file_title());
+    until("file zoom settled", 8, || {
+        mapped_widget(board.widget.upcast_ref(), &|label: &gtk::Label| {
+            label.text().starts_with("125% · Green")
+        })
+        .is_some()
+    });
+    wait_frame();
+    assert_eq!(
+        board.active_file().unwrap().path,
+        "pdf/generatePdfBlocks.ts"
+    );
+    crate::widgets::capture_window(&app.window, &output.join("file-card-zoomed.png"));
+    let file_viewed = || {
+        mapped_widget(
+            &file_title().parent().unwrap(),
+            &|button: &gtk::CheckButton| button.label().as_deref() == Some("Viewed"),
+        )
+        .unwrap()
+        .is_active()
+    };
+    board.scroll.grab_focus();
+    assert!(!file_viewed());
+    let settings = board.widget.settings().unwrap();
+    let animations = settings.is_gtk_enable_animations();
+    settings.set_gtk_enable_animations(false);
+    assert!(press(key::space, ModifierType::empty()));
+    wait_frame();
+    assert!(file_viewed());
+    let toast = feedback("✓ File checked off").unwrap();
+    assert!(toast.reveals_child());
+    assert_eq!(toast.transition_duration(), 0);
+    crate::widgets::capture_window(&app.window, &output.join("file-reviewed.png"));
+    until("confirmation dismisses itself", 4, || {
+        !toast.reveals_child()
+    });
+    settings.set_gtk_enable_animations(animations);
+    double_click(&file_title());
+    assert!(press(key::v, ModifierType::empty()));
+    wait_frame();
+    assert!(!file_viewed());
 }
 
 #[test]

@@ -82,10 +82,10 @@ impl Hunk {
 
     pub fn paint(self, base: Option<Language>, head: Option<Language>, spans: &mut Vec<Span>) {
         if let Some(language) = base {
-            self.base.paint(language, head.is_none(), spans);
+            self.base.paint(language, head.is_none(), 1, spans);
         }
         if let Some(language) = head {
-            self.head.paint(language, true, spans);
+            self.head.paint(language, true, 1, spans);
         }
     }
 }
@@ -102,7 +102,7 @@ impl Source {
         self.text.push('\n');
     }
 
-    fn paint(&self, language: Language, include_context: bool, out: &mut Vec<Span>) {
+    fn paint(&self, language: Language, include_context: bool, offset: i32, out: &mut Vec<Span>) {
         if self.rows.is_empty() || self.text.len() > 512 * 1024 {
             return;
         }
@@ -115,7 +115,7 @@ impl Source {
                 out.push(Span {
                     kind: "source",
                     line: row.visible,
-                    columns: 1..1 + self.text[row.bytes.clone()].chars().count() as i32,
+                    columns: offset..offset + self.text[row.bytes.clone()].chars().count() as i32,
                 });
             }
         }
@@ -139,7 +139,7 @@ impl Source {
                     let start = bytes.start.max(row.bytes.start);
                     let end = bytes.end.min(row.bytes.end);
                     if start < end {
-                        let col = 1 + self.text[row.bytes.start..start].chars().count() as i32;
+                        let col = offset + self.text[row.bytes.start..start].chars().count() as i32;
                         let length = self.text[start..end].chars().count() as i32;
                         out.push(Span {
                             kind,
@@ -153,6 +153,19 @@ impl Source {
             }
         }
     }
+}
+
+pub(super) fn source_spans(path: &str, text: &str) -> Vec<Span> {
+    let Some(language) = Language::from_path(path) else {
+        return Vec::new();
+    };
+    let mut source = Source::default();
+    for (row, line) in text.lines().enumerate() {
+        source.push(row as i32, line, false);
+    }
+    let mut spans = Vec::new();
+    source.paint(language, true, 0, &mut spans);
+    spans
 }
 
 fn classify(node: Node<'_>, source: &str) -> Option<&'static str> {
@@ -252,7 +265,9 @@ pub(super) fn style(view: &gtk::TextView) {
         }
     }
     for name in ["add", "del"] {
-        let tag = table.lookup(name).unwrap();
+        let Some(tag) = table.lookup(name) else {
+            continue;
+        };
         let color = crate::theme::color(view, &format!("syntax_{name}_bg"));
         if tag.paragraph_background_rgba() != Some(color) {
             tag.set_paragraph_background_rgba(Some(&color));
@@ -281,6 +296,22 @@ mod tests {
             .skip(span.columns.start as usize)
             .take(span.columns.len())
             .collect()
+    }
+
+    #[test]
+    fn highlights_source_without_a_diff_prefix() {
+        let source = "export function café() {\r\n  return 42;\r\n}\r\n";
+        let rows: Vec<_> = source.lines().collect();
+        let spans = source_spans("script.ts", source);
+        for (kind, expected) in [
+            ("keyword", "export"),
+            ("definition", "café"),
+            ("constant", "42"),
+        ] {
+            assert!(spans
+                .iter()
+                .any(|span| span.kind == kind && token(&rows, span) == expected));
+        }
     }
 
     #[test]

@@ -63,7 +63,7 @@ impl MapToolbar {
         tools.pack_start(&info, false, false, 0);
         let count = gtk::Label::new(None);
         tools.pack_start(&count, false, false, 8);
-        let hint="Middle-drag to pan · Pinch or Ctrl + wheel to zoom · Ctrl + double-click a card to center it · Hover filename for full path";
+        let hint="Middle-drag to pan · Pinch or Ctrl + wheel to zoom · Double-click a file title to zoom and center";
         let help = gtk::Label::new(Some(hint));
         help.set_ellipsize(pango::EllipsizeMode::End);
         help.set_max_width_chars(24);
@@ -159,7 +159,8 @@ impl MapToolbar {
             labels.pack_start(label, false, false, 0);
         }
         location.pack_start(&labels, true, true, 0);
-        let sticky = gtk::CheckButton::with_label("Viewed (V)");
+        let sticky = gtk::CheckButton::with_label("Viewed");
+        sticky.set_tooltip_text(Some("Toggle Viewed on the selected file (Space or V)"));
         let open_button = gtk::Button::with_label("Open in Zed");
         let clear_button = gtk::Button::with_label("Clear selection");
         sticky.set_sensitive(false);
@@ -211,6 +212,7 @@ pub(super) struct ReviewViewport {
     pub(super) changes: change_pane::ChangePane,
     pub(super) detail: gtk::Stack,
     pub(super) map_tools: gtk::Box,
+    pub(super) feedback: super::review_widgets::ReviewFeedback,
 }
 
 impl ReviewViewport {
@@ -228,6 +230,7 @@ impl ReviewViewport {
         preview.set_no_show_all(true);
         viewport.add_overlay(&preview);
         viewport.set_overlay_pass_through(&preview, false);
+        let feedback = super::review_widgets::ReviewFeedback::new(&viewport);
         // The zoom preview accepts pointer input, but its window must never
         // overlap the native scrollbar tracks around the map.
         scroll.connect_size_allocate(glib::clone!(@weak preview => move |scroll, _| {
@@ -282,6 +285,7 @@ impl ReviewViewport {
             changes,
             detail,
             map_tools,
+            feedback,
         }
     }
 }

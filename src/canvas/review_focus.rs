@@ -15,6 +15,7 @@ pub(super) struct ReviewFocus {
     location: gtk::Label,
     approve: gtk::Button,
     viewed: gtk::Button,
+    next: gtk::Button,
 }
 
 impl ReviewFocus {
@@ -46,9 +47,13 @@ impl ReviewFocus {
         location.set_ellipsize(pango::EllipsizeMode::End);
         let approve = widgets::button("Approve box");
         theme::style(&approve, "primary");
+        let next = widgets::button("Next box →");
+        theme::style(&next, "primary");
+        next.set_no_show_all(true);
         let viewed = widgets::button("Mark file viewed");
         viewed.set_tooltip_text(Some("Mark all changes in this file as viewed"));
         footer.pack_start(&location, true, true, 0);
+        footer.pack_end(&next, false, false, 0);
         footer.pack_end(&approve, false, false, 0);
         footer.pack_end(&viewed, false, false, 0);
         for child in heading.children().into_iter().chain(footer.children()) {
@@ -65,12 +70,22 @@ impl ReviewFocus {
             location,
             approve,
             viewed,
+            next,
         }
     }
 
     pub fn bind(&self, c: &Rc<Canvas>) {
         self.approve
             .connect_clicked(glib::clone!(@weak c => move |_| c.toggle_viewed()));
+        self.next.connect_clicked(glib::clone!(@weak c => move |_| {
+            if let Some(graph) = c.behavior() {
+                if graph.next_unapproved_box(&c).is_some() {
+                    graph.open_next_unapproved_box(&c);
+                } else {
+                    c.open_next_unreviewed_flow();
+                }
+            }
+        }));
         self.viewed
             .connect_clicked(glib::clone!(@weak c => move |_| {
                 if let Some(file) = c.focused_review_file() {
@@ -100,15 +115,16 @@ impl ReviewFocus {
             &self.title,
             node.map_or("Changes in this flow", |node| &node.title),
         );
-        set_label(
-            &self.action,
-            anchor
-                .map(|anchor| anchor.show.as_str())
-                .or_else(|| file.map(|_| "Review changes in this file."))
-                .or_else(|| node.map(|node| node.title.as_str()))
-                .unwrap_or("Select a step to review its code."),
-        );
-        let summary = node.map_or("", |node| node.summary.as_str());
+        let action = anchor
+            .map(|anchor| anchor.show.as_str())
+            .or_else(|| file.map(|_| "Review changes in this file."))
+            .or_else(|| node.map(|node| node.title.as_str()))
+            .unwrap_or("Select a step to review its code.");
+        set_label(&self.action, action);
+        let summary = node
+            .map(|node| node.summary.as_str())
+            .filter(|summary| summary.trim() != action.trim())
+            .unwrap_or_default();
         set_label(&self.context, summary);
         self.context
             .set_tooltip_text((!summary.is_empty()).then_some(summary));
@@ -123,20 +139,53 @@ impl ReviewFocus {
         let location = anchor.map_or_else(String::new, |anchor| {
             format!("Line {} · Selected step", anchor.line)
         });
-        set_label(&self.location, &location);
-        let active = c.behavior().and_then(|g| g.active_review_box());
+        let graph = c.behavior();
+        let active = graph.and_then(|g| g.active_review_box());
         let selected_files = c.has_evidence_selection();
+        let approved = !selected_files && active.is_some_and(|node| c.box_approved(node));
+        let next_box = graph.is_some_and(|g| g.next_unapproved_box(c).is_some());
+        let next_flow = (!next_box).then(|| c.next_unreviewed_flow()).flatten();
+        self.next
+            .set_visible(approved && (next_box || next_flow.is_some()));
+        self.next.set_label(if next_box {
+            "Next box →"
+        } else {
+            "Next flow →"
+        });
+        self.next.set_tooltip_text(if next_box {
+            Some("Go to the next box that needs review in this flow")
+        } else {
+            next_flow.as_ref().map(|(_, title)| title.as_str())
+        });
+        let footer_text = match (approved, next_flow) {
+            (true, Some((_, title))) => format!("Up next · {title}"),
+            _ => location,
+        };
+        set_label(&self.location, &footer_text);
+        let style = self.approve.style_context();
+        if approved {
+            style.remove_class("primary");
+            style.add_class("review-approved-button");
+        } else {
+            style.remove_class("review-approved-button");
+            style.add_class("primary");
+        }
         self.approve.set_label(if selected_files {
             "Approve selected"
-        } else if active.is_some_and(|node| c.box_approved(node)) {
+        } else if approved {
             "✓ Box approved"
         } else if active.is_some() {
             "Approve box"
         } else {
             "Approve changes"
         });
-        self.approve
-            .set_tooltip_text(Some("Approve the current review selection (V)"));
+        self.approve.set_tooltip_text(Some(
+            if active.is_some() && !selected_files && !c.has_evidence_focus() {
+                "Approve this box or undo approval (Space or V)"
+            } else {
+                "Approve the current changes (Space or V)"
+            },
+        ));
         self.approve
             .set_sensitive(active.is_some() || c.has_evidence_focus() || selected_files);
         self.viewed.set_sensitive(file.is_some());

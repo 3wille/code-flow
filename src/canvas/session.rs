@@ -243,6 +243,7 @@ impl Canvas {
         Some((done, groups.iter().map(Vec::len).sum()))
     }
     pub(super) fn set_box_approved(&self, node: usize, value: bool) {
+        let changed = self.box_approved(node) != value;
         let flow = self.flow.borrow();
         let Some(b) = flow
             .as_ref()
@@ -255,6 +256,22 @@ impl Canvas {
             Ok(()) => {
                 self.sync_evidence_approvals();
                 self.refresh_review_controls();
+                if changed && value {
+                    let complete = self
+                        .behavior()
+                        .is_some_and(|g| g.next_unapproved_box(self).is_none());
+                    let message = if complete && self.next_unreviewed_flow().is_some() {
+                        "✦ Flow done. Next flow is ready."
+                    } else if complete {
+                        "✦ All boxes checked off!"
+                    } else {
+                        "✓ Box checked off"
+                    };
+                    self.feedback
+                        .show(message, complete, self.animations_enabled());
+                } else if changed {
+                    self.feedback.clear();
+                }
             }
             Err(e) => self.review_error(&e),
         }
@@ -274,10 +291,18 @@ impl Canvas {
         if rows.is_empty() {
             return;
         }
+        let newly_approved = value
+            && rows
+                .iter()
+                .any(|row| !self.review.approved.borrow()[i].contains(row));
         match self.review.set_rows(i, &self.files[i], all, rows, value) {
             Ok(()) => {
                 self.sync_evidence_approvals();
                 self.refresh_review_controls();
+                if newly_approved {
+                    self.feedback
+                        .show("✓ Changes checked off", false, self.animations_enabled());
+                }
             }
             Err(e) => self.review_error(&e),
         }
@@ -295,6 +320,7 @@ impl Canvas {
         }
     }
     pub(super) fn apply_viewed(self: &Rc<Self>, i: usize, value: bool) {
+        let previously_viewed = self.review.viewed.borrow().contains(&i);
         if let Err(e) =
             self.review
                 .set_file(i, &self.files[i], self.patches[i].review_rows(), value)
@@ -331,6 +357,12 @@ impl Canvas {
         }
         if let Some(callback) = &*self.changed.borrow() {
             callback();
+        }
+        if value && !previously_viewed && self.review.viewed.borrow().contains(&i) {
+            self.feedback
+                .show("✓ File checked off", false, self.animations_enabled());
+        } else if !value && previously_viewed {
+            self.feedback.clear();
         }
     }
 }

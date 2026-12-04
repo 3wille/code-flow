@@ -43,7 +43,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $target 'release\code-flow.exe') -Destination $Destination -Force
     # The desktop launch gets the same Git, Node and Pi configuration as this shell.
     $settings = [ordered]@{ PATH = $env:PATH }
-    foreach ($item in @('PI_CODING_AGENT_DIR','XDG_STATE_HOME','CODE_FLOW_REVIEW_ROOT','CODE_FLOW_PROTECTED_ROOT','CODE_FLOW_REPO','CODE_FLOW_ROOT')) {
+    foreach ($item in @('PI_CODING_AGENT_DIR','XDG_STATE_HOME','XDG_DATA_HOME','CODE_FLOW_REVIEW_ROOT','CODE_FLOW_PROTECTED_ROOT','CODE_FLOW_REPO','CODE_FLOW_ROOT','CODE_FLOW_TYPESCRIPT')) {
         $value = [Environment]::GetEnvironmentVariable($item)
         if ($value) { $settings[$item] = $value }
     }

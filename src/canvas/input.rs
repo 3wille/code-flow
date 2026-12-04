@@ -1,6 +1,14 @@
 use super::*;
 use glib::Propagation::{Proceed, Stop};
 
+pub(super) const ITEM_FOCUS_ZOOM: f64 = 1.25;
+
+pub(super) fn item_double_click(event: &gdk::EventButton) -> bool {
+    event.button() == 1
+        && event.event_type() == gdk::EventType::DoubleButtonPress
+        && (event.state() & gtk::accelerator_get_default_mod_mask()).is_empty()
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Drag {
     root: (f64, f64),
@@ -20,6 +28,11 @@ impl Canvas {
             self.scroll.hadjustment().value(),
             self.scroll.vadjustment().value(),
         )
+    }
+
+    pub(super) fn focus_map(&self) {
+        self.scroll.set_can_focus(true);
+        self.scroll.grab_focus();
     }
     pub(super) fn pan_to(&self, (x, y): (f64, f64)) {
         self.scroll.hadjustment().set_value(x);
@@ -99,6 +112,14 @@ impl Canvas {
             match e.button() {
                 1 => {
                     if let Some(i) = file {
+                        if !w.is::<gtk::TextView>() && e.event_type() == gdk::EventType::ButtonPress
+                        {
+                            c.focus_map();
+                        }
+                        if !w.is::<gtk::TextView>() && item_double_click(e) {
+                            c.center_on_file(&c.files[i].path, ITEM_FOCUS_ZOOM);
+                            return Stop;
+                        }
                         if c.handle_center_press(i, e) {
                             return Stop;
                         }
@@ -232,20 +253,24 @@ impl Canvas {
             .find(|c| c.index == index)
             .map(|c| c.rect);
         if let Some(r) = rect {
-            let value = |a: gtk::Adjustment, p: f64, s: f64| {
-                let page = a.page_size();
-                (if s > page {
-                    p - 20.0
-                } else {
-                    p + s / 2.0 - page / 2.0
-                })
-                .max(0.0)
-            };
-            self.pan_to((
-                value(self.scroll.hadjustment(), r.x, r.w),
-                value(self.scroll.vadjustment(), r.y, r.h),
-            ));
+            self.center_rect(r);
         }
+    }
+
+    pub(super) fn center_rect(&self, r: Rect) {
+        let value = |a: gtk::Adjustment, p: f64, s: f64| {
+            let page = a.page_size();
+            (if s > page {
+                p - 20.0
+            } else {
+                p + s / 2.0 - page / 2.0
+            })
+            .max(0.0)
+        };
+        self.pan_to((
+            value(self.scroll.hadjustment(), r.x, r.w),
+            value(self.scroll.vadjustment(), r.y, r.h),
+        ));
     }
 
     pub(super) fn center(&self, index: usize) {
