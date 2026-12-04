@@ -16,9 +16,17 @@ Run on Linux with the GTK development packages and PyGObject.
 
 Linux CI can use `xvfb-run -a -s '-screen 0 1600x1200x24'` before the Python command. The macOS run uses Quartz. Run from the repository root and keep other windows away from the test window.
 
+To exercise just **Hide files** on a real review map (no Python GTK bindings or legacy checkout needed), run:
+
+```sh
+python3 tests/visual/native/run.py --filters-only
+```
+
+In `target/visual/native/<platform>/filters/`, `normal.png` shows the initial map, `open.png` shows all three unchecked options, and `filtered.png` shows the map with all categories hidden. The fixture includes a translation file under `spec/` to verify that overlapping matches are counted once.
+
 The runner builds the shipping Rust binary and extracts the Python reference app from Git revision `0d6518bb2a6ea4fd715c84f253a8c6529f987b81`. Each app gets a temporary home directory, separate Git clone and offline PR fixture. The GTK test module activates the ordinary buttons and emits middle-button and motion events within each process. It checks both camera coordinates while the button is held. The driver reads the window pixels through GDK after painting. This exercises native window rendering and GTK input handlers without moving the system pointer or requiring desktop accessibility permissions.
 
-The comparison covers the dashboard, PR overview, diff map, two-axis pan, Fit all, Hide specs, and Viewed. Each screenshot can differ by at most 40 pixels with any RGB channel changing by more than three levels. The runner saves both sets of PNGs and any difference masks under `target/visual/native/<platform>/`.
+The comparison covers the dashboard, PR overview, diff map, two-axis pan, Fit all, hiding specs, and Viewed. It uses the original Hide specs toggle in the reference and the Specs and tests option in Rust. It excludes the changed filter control and the adjacent toolbar text it displaces. Elsewhere, each screenshot can differ by at most 40 pixels with any RGB channel changing by more than three levels. The runner saves both sets of PNGs and any difference masks under `target/visual/native/<platform>/`.
 
 The appearance check switches the live map to light and back and checks the painted diff colors. For legacy parity it uses the dashboard’s rendering of the new toggle at its measured position in all seven windows.
 

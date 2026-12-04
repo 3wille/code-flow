@@ -57,6 +57,15 @@ def midpoint(node):
     return (x + r) // 2, (y + b) // 2
 
 
+def toggle_specs(window, menu_label):
+    menu = until(menu_label, lambda: find(window, "toggle button", menu_label)
+                 or find(window, "push button", menu_label))
+    click(*midpoint(menu))
+    check = until("spec filter", lambda: find(window, "check box", "Specs and tests"))
+    click(*midpoint(check))
+    xdo("key", "Escape")
+
+
 class Map:
     def __init__(self, window):
         self.window = window
@@ -344,7 +353,7 @@ def navigate(_):
     m.mark("no-lower-unviewed", other[2], other[2], "key", True)
     m.mark("sticky-unmark", other[2], other[2], "sticky", False)
     # The middle Other file is an unviewed spec. Hiding specs must skip it.
-    click(*midpoint(find(window, "toggle button", "Hide specs")))
+    toggle_specs(window, "Hide files")
     until("spec filter did not update the count", lambda: "/ 123 viewed" not in m.count_label.get_name())
     m.load_cards()
     assert other[1] not in m.cards

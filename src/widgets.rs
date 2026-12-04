@@ -267,7 +267,10 @@ pub fn help(parent: &gtk::Window) -> gtk::Window {
         (
             "Reduce noise",
             &[
-                ("Hide specs", "Remove test and spec files from the map"),
+                (
+                    "Hide files",
+                    "Hide specs and tests, translations, or index.ts files from the map",
+                ),
                 (
                     "Reference mode",
                     "Show the dependency-analysis status for the selected file in a tooltip",

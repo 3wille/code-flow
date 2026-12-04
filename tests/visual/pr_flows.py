@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 from fixture import PATHS, TITLE, prepare
-from navigation import GLib, Atspi, box, children, click, find, midpoint, until as wait_for
+from navigation import GLib, Atspi, box, children, click, find, midpoint, toggle_specs, until as wait_for
 from scenarios import exercise, MAIN, RESULTS, pixels, window_id, xdo
 
 
@@ -612,10 +612,9 @@ def run(command):
             destination = RESULTS / "pr_flows"
             destination.mkdir(exist_ok=True, parents=True)
             pixels(MAIN).save(destination / "authored-review.png")
-            toggle = find(window, "toggle button", "Hide specs")
-            click(*midpoint(toggle))
+            toggle_specs(window, "Hide files")
             check_trace_positions(window, all_paths - {PATHS["spec"]})
-            click(*midpoint(find(window, "toggle button", "Specs hidden (1)")))
+            toggle_specs(window, "Hide files (1)")
             check_compact_diffs(window)
             press("Back to folders")
             until("folder layout restored", lambda: label_visible("DBTYPES"))

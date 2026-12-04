@@ -210,11 +210,12 @@ impl Layout {
             .as_ref()
             .map(|flow| c.place_graphless_changes(flow, &board, z))
             .unwrap_or_default();
+        let filters = c.filters.filters();
         let mut order: Vec<_> = c
             .files
             .iter()
             .enumerate()
-            .filter(|(_, f)| !c.spec.is_active() || !is_spec(&f.path))
+            .filter(|(_, f)| !filters.hides(&f.path))
             .map(|(i, f)| {
                 (
                     flow.as_ref()
@@ -375,11 +376,7 @@ impl Layout {
             .filter(|(_, i)| c.review.viewed.borrow().contains(i))
             .count();
         c.count.set_text(&format!("✓ {viewed} / {visible} viewed"));
-        c.spec.set_label(&if c.spec.is_active() {
-            format!("Specs hidden ({})", c.files.len() - visible)
-        } else {
-            "Hide specs".into()
-        });
+        c.filters.show_count(c.files.len() - visible);
         if !self.order.iter().any(|(_, i)| Some(*i) == c.active.get()) {
             c.active.set(self.order.first().map(|(_, i)| *i));
         }

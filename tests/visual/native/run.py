@@ -7,10 +7,6 @@ import subprocess
 import sys
 import tempfile
 
-import gi
-gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import GdkPixbuf, GLib
-
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE.parent))
@@ -40,7 +36,7 @@ def compile_module(destination):
                    check=True)
 
 
-def extend_review(home, env):
+def extend_review(home, env, filters):
     source = home / "source"
 
     def git(*args):
@@ -48,29 +44,40 @@ def extend_review(home, env):
                                        stderr=subprocess.PIPE, text=True).strip()
 
     git("switch", "feature/publishing")
-    folders = ["libs/dbtypes", "apps/docs-frontend", "pkgs/docs-shared", "pkgs/docs-worker", "tools"]
-    for index in range(153):
-        path = source / folders[index % len(folders)] / "src" / f"feature-{index:03}" / "review.rs"
+    if filters:
+        files = {
+            "apps/docs-frontend/locales/de/messages.json": '{"publish":"Veröffentlichen"}\n',
+            "spec/translations/de.yml": "publish: Veröffentlichen\n",
+            "pkgs/docs-shared/src/index.ts": 'export { format } from "./format";\n',
+        }
+    else:
+        folders = ["libs/dbtypes", "apps/docs-frontend", "pkgs/docs-shared", "pkgs/docs-worker", "tools"]
+        files = {
+            f"{folders[i % len(folders)]}/src/feature-{i:03}/review.rs":
+                "".join(f'fn review_{n}() {{ let revision = "{i}:{n}"; }}\n' for n in range(20 + i % 5))
+            for i in range(153)
+        }
+    for name, content in files.items():
+        path = source / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("".join(f'fn review_{n}() {{ let revision = "{index}:{n}"; }}\n'
-                                for n in range(20 + index % 5)))
+        path.write_text(content)
     git("add", ".")
-    git("commit", "-m", "Build a 160-file map")
+    git("commit", "-m", "Extend the native review fixture")
     head = git("rev-parse", "HEAD")
     git("update-ref", "refs/pull/42/head", head)
     git("switch", "main")
     metadata = home / "pr.json"
     data = json.loads(metadata.read_text())
-    data.update(headRefOid=head, changedFiles=160)
+    data.update(headRefOid=head, changedFiles=data["changedFiles"] + len(files))
     metadata.write_text(json.dumps(data))
 
 
-def run(binary, home, module, output, stress=False, navigation=False, motion=False):
+def run(binary, home, module, output, stress=False, navigation=False, motion=False, filters=False):
     home.mkdir()
     env = prepare_pr_28118(home) if navigation else prepare(home)
     (home / "state/code-flow/help-seen").touch()
-    if stress:
-        extend_review(home, env)
+    if stress or filters:
+        extend_review(home, env, filters)
     output.mkdir(parents=True, exist_ok=True)
     done = output / "complete"
     done.unlink(missing_ok=True)
@@ -79,6 +86,10 @@ def run(binary, home, module, output, stress=False, navigation=False, motion=Fal
     env.update(GTK_MODULES=str(module), NATIVE_CAPTURES=str(output),
                NATIVE_STRESS="1" if stress else "", GTK_OVERLAY_SCROLLING="0",
                CODE_FLOW_REVIEW_ROOT=str(home / "plancraft-review"), CODE_FLOW_REPO="plancraft/plancraft")
+    if filters:
+        env["NATIVE_FILTERS"] = "1"
+        for state in ("normal", "open", "filtered"):
+            (output / (state + ".png")).unlink(missing_ok=True)
     if output.name == "rust":
         env["NATIVE_APPEARANCE"] = "1"
     if motion:
@@ -100,7 +111,9 @@ def run(binary, home, module, output, stress=False, navigation=False, motion=Fal
         raise RuntimeError(f"{output.name} failed ({process.returncode}): {detail}")
 
 
-def compare(old_file, new_file, difference, control, rect):
+def compare(old_file, new_file, difference, control, rect, filter_rect):
+    from gi.repository import GdkPixbuf, GLib
+
     a, b = (GdkPixbuf.Pixbuf.new_from_file(str(path)) for path in (old_file, new_file))
     size = (a.get_width(), a.get_height())
     if size != (b.get_width(), b.get_height()) or a.get_n_channels() != b.get_n_channels():
@@ -108,6 +121,9 @@ def compare(old_file, new_file, difference, control, rect):
     # The new control occupies the same formerly empty spot in each review state.
     x, y, w, h = rect
     control.copy_area(x, y, w, h, a, x, y)
+    if filter_rect:
+        x, y, w, h = filter_rect
+        b.copy_area(x, y, w, h, a, x, y)
     old, new = a.get_pixels(), b.get_pixels()
     if old == new:
         difference.unlink(missing_ok=True)
@@ -140,7 +156,9 @@ def compare(old_file, new_file, difference, control, rect):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stress", action="store_true", help="also profile a 160-file two-second drag")
-    parser.add_argument("--motion-only", action="store_true", help="profile animated keyboard pans and zoom only")
+    only = parser.add_mutually_exclusive_group()
+    only.add_argument("--motion-only", action="store_true", help="profile animated keyboard pans and zoom only")
+    only.add_argument("--filters-only", action="store_true", help="capture normal, open and filtered review maps only")
     args = parser.parse_args()
     output = ROOT / "target" / "visual" / "native" / sys.platform
     subprocess.run(["cargo", "build", "--locked", "--bin", "code-flow"], cwd=ROOT, check=True)
@@ -151,10 +169,19 @@ def main():
         work = Path(temp)
         module = work / "native-capture.so"
         compile_module(module)
+        if not args.motion_only:
+            run(candidate, work / "home-filters", module, output / "filters", filters=True)
+            print(f"Hide files screenshots: {output / 'filters'}")
+            if args.filters_only:
+                return
         run(candidate, work / "home-motion", module, output / "motion", navigation=True, motion=True)
         verify_motion(output / "motion")
         if args.motion_only:
             return
+        import gi
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+
         archive_legacy(work / "legacy")
         for name, binary in [("legacy", [sys.executable, str(work / "legacy/review_app.py")]),
                              ("rust", candidate)]:
@@ -162,6 +189,7 @@ def main():
         load = lambda name: GdkPixbuf.Pixbuf.new_from_file(str(output / "rust" / name))
         control = load("dashboard.png")
         rect = tuple(map(int, (output / "rust/appearance-rect").read_text().split()))
+        filter_rect = tuple(map(int, (output / "rust/filter-rect").read_text().split()))
         for filename, colors in [("map-light.png", ["ffffff", "e0f5e5", "ffe6e6"]),
                                  ("map.png", ["0d1117", "12261e", "2d1519"])]:
             data = load(filename).get_pixels()
@@ -171,7 +199,8 @@ def main():
         for state in STATES:
             ref = output / "legacy" / (state + ".png")
             actual = output / "rust" / (state + ".png")
-            size, count = compare(ref, actual, output / (state + ".diff.png"), control, rect)
+            size, count = compare(ref, actual, output / (state + ".diff.png"), control, rect,
+                                  None if state in ("dashboard", "overview") else filter_rect)
             print(f"{state}: {size[0]}×{size[1]}, {count} changed pixels")
             if count > 40:
                 failures.append(state)

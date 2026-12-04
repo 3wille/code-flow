@@ -72,6 +72,34 @@ pub fn is_spec(path: &str) -> bool {
         || parts.any(|p| matches!(p, "spec" | "specs" | "__tests__" | "__snapshots__"))
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct FileFilters {
+    pub specs: bool,
+    pub translations: bool,
+    pub indexes: bool,
+}
+
+impl FileFilters {
+    pub fn hides(&self, path: &str) -> bool {
+        (self.indexes && path.rsplit('/').next() == Some("index.ts"))
+            || (self.translations && is_translation(path))
+            || (self.specs && is_spec(path))
+    }
+}
+
+fn is_translation(path: &str) -> bool {
+    static RESOURCE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?ix-u)
+            (?: \.(?:po|pot|mo|xliff|xlf|ftl|arb|strings|stringsdict|xcstrings)
+              | (?:^|/)(?:locales?|translations?|i18n|l10n)/(?su:.*)\.(?:json|ya?ml|xml|properties)
+            )\z",
+        )
+        .unwrap()
+    });
+    RESOURCE.is_match(path)
+}
+
 pub struct PatchText {
     pub content: String,
     pub preview: PatchPreview,
@@ -343,7 +371,7 @@ impl Navigation {
     }
 
     /// Only cards in the current filtered layout are eligible, even when the
-    /// persisted marker set also contains files hidden by Hide specs.
+    /// persisted marker set also contains files hidden by a file filter.
     pub fn next_unviewed(&self, file: usize, viewed: &HashSet<usize>) -> Option<usize> {
         let index = self.slots.iter().position(|slot| slot.file == file)?;
         let column = self.slots[index].column;
@@ -436,6 +464,54 @@ mod tests {
             assert!(is_spec(p));
         }
         assert!(!is_spec("a/specification.rs"));
+    }
+    #[test]
+    fn file_filters_hide_the_union_of_enabled_categories() {
+        for mask in 0..8 {
+            let filters = FileFilters {
+                specs: mask & 1 != 0,
+                translations: mask & 2 != 0,
+                indexes: mask & 4 != 0,
+            };
+            for (path, categories) in [
+                ("feature.spec.ts", 1),
+                ("pkgs/app/locales/de/messages.json", 2),
+                ("index.ts", 4),
+                ("src/__tests__/index.ts", 5),
+                ("spec/translations/de.yml", 3),
+                ("src/myindex.ts", 0),
+                ("src/Index.ts", 0),
+                ("src/index.tsx", 0),
+            ] {
+                assert_eq!(filters.hides(path), mask & categories != 0, "{path}");
+                assert!(!FileFilters::default().hides(path));
+            }
+        }
+    }
+
+    #[test]
+    fn translations_distinguish_catalogs_from_code_and_unrelated_data() {
+        for path in [
+            "locale/de.json",
+            "app/I18N/de/form.yaml",
+            "translation/es.xml",
+            "L10N/pt.properties",
+            "messages/da.PO",
+            "resources/messages.xliff",
+            "app/en.lproj/InfoPlist.strings",
+            "Localizable.xcstrings",
+        ] {
+            assert!(is_translation(path), "{path}");
+        }
+        for path in [
+            "src/i18n/index.ts",
+            "locales/loader.rs",
+            "app/my-locales/de.json",
+            "settings/en.json",
+            "messages.po.bak",
+        ] {
+            assert!(!is_translation(path), "{path}");
+        }
     }
     #[test]
     fn nul_in_a_text_diff_keeps_search_and_tag_offsets_without_changing_the_raw_patch() {

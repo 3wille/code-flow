@@ -78,7 +78,7 @@ pub struct Canvas {
     preview: gtk::DrawingArea,
     feedback: review_widgets::ReviewFeedback,
     zoom_animation: zoom::ZoomAnimation,
-    spec: gtk::ToggleButton,
+    filters: surface::FileFilterMenu,
     info: gtk::Label,
     count: gtk::Label,
     references: gtk::CheckButton,
@@ -190,7 +190,7 @@ impl Canvas {
             zoom_in,
             reset,
             fit,
-            spec,
+            filters,
             import,
             info,
             count,
@@ -238,7 +238,7 @@ impl Canvas {
             preview,
             feedback,
             zoom_animation: zoom::ZoomAnimation::default(),
-            spec,
+            filters,
             info,
             count,
             references,
@@ -404,9 +404,7 @@ impl Canvas {
                 canvas.update_reference_output();
             }));
         fit.connect_clicked(glib::clone!(@weak canvas => move |_| canvas.fit_all()));
-        canvas
-            .spec
-            .connect_toggled(glib::clone!(@weak canvas => move |_| canvas.search_changed()));
+        canvas.filters.bind(&canvas);
         close.connect_clicked(glib::clone!(@weak canvas => move |_| canvas.close_search()));
         prev.connect_clicked(glib::clone!(@weak canvas => move |_| canvas.search_next(-1)));
         next.connect_clicked(glib::clone!(@weak canvas => move |_| canvas.search_next(1)));
@@ -570,8 +568,8 @@ impl Canvas {
         self.search_bar.set_no_show_all(true);
     }
     fn search_changed(self: &Rc<Self>) {
-        // Typing and toggling specs while a zoom settles can supersede a
-        // search. Rebuild once for the latest query/filter on the new board.
+        // A query or file filter can change while a zoom settles.
+        // Rebuild once with the latest settings on the new board.
         let revision = self.search_revision.get().wrapping_add(1);
         self.search_revision.set(revision);
         self.after_zoom(move |c| {
@@ -588,8 +586,9 @@ impl Canvas {
                 .case_insensitive(true)
                 .build()
                 .expect("escaped query");
+            let filters = self.filters.filters();
             for (i, f) in self.files.iter().enumerate() {
-                if self.spec.is_active() && is_spec(&f.path) {
+                if filters.hides(&f.path) {
                     continue;
                 }
                 let content = &self.patches[i].content;

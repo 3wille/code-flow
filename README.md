@@ -82,7 +82,11 @@ Use **Light mode** in the upper-right corner of either window to switch the appe
 - Pan with two-finger scrolling or the middle mouse button. A drag updates the horizontal and vertical scroll offsets together on the GTK frame clock. Card layout and text buffers stay in place during panning.
 - Use Ctrl/Cmd + scroll or pinch to zoom around the pointer or gesture center. The zoom controls use the middle of the viewport. **Fit all** shows the board at a reduced scale. Double-click a flow box title, its step, or a file title to zoom and center it. Double-click diff text to select a word. Hold **Ctrl** and double-click a file title or its diff to center the card at a minimum of 100%.
 - Left and Right move one populated column at a time and keep your place vertically. Up and Down step through files in the current column. The same arrows select the same files after zooming or panning. Shift + arrow glides by 40% of the viewport while keeping the selected file. Repeated presses adjust the destination during the glide. The app honors the desktop’s reduced-motion setting. **Space**, **V**, or the **Viewed** checkbox marks the file and selects the next unviewed file below it in that column. Selection stays on the file when you unmark it or reach the last unviewed file. Markers survive unrelated commits and expire when the file changes.
-- **Hide specs** filters test cards from the map and its search and progress counts. Ctrl/Cmd + F searches displayed diffs. Select patch text to attach that exact selection to a chat.
+- Open **Hide files** to hide any combination of specs and tests, translation files, and files named `index.ts`.
+  For example, **Translations** hides `locales/en/common.json` and gettext `.po` files, but leaves application code under `i18n/` visible.
+  Hidden files are excluded from map navigation, search, and viewed counts without losing their viewed marks.
+  Ctrl/Cmd + F searches displayed diffs.
+  Select patch text to attach that exact selection to a chat.
 - The **Files** tab jumps to files. **Conversations** reads GitHub comments, reviews and thread replies. Hide and Unhide affect the local view. **Notes** saves formatted text per PR across commits.
 - Ctrl/Cmd + B toggles the sidebar. Press **?** for shortcuts. Code Flow remembers sidebar visibility and recently opened reviews.
 

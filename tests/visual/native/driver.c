@@ -41,14 +41,15 @@ static GtkWidget *review_window(void) {
   return result;
 }
 
-GtkWidget *find(GtkWidget *root, GType type, const gchar *button_text,
-                       const gchar *style) {
+GtkWidget *find(GtkWidget *root, GType type, const gchar *text,
+                const gchar *style) {
   if (!gtk_widget_get_mapped(root))
     return NULL;
   if (g_type_is_a(G_OBJECT_TYPE(root), type)) {
     const gchar *label =
-        GTK_IS_BUTTON(root) ? gtk_button_get_label(GTK_BUTTON(root)) : NULL;
-    if ((!button_text || g_strcmp0(label, button_text) == 0) &&
+        GTK_IS_BUTTON(root) ? gtk_button_get_label(GTK_BUTTON(root)) :
+        GTK_IS_LABEL(root) ? gtk_label_get_text(GTK_LABEL(root)) : NULL;
+    if ((!text || g_strcmp0(label, text) == 0) &&
         (!style || gtk_style_context_has_class(
                        gtk_widget_get_style_context(root), style)))
       return root;
@@ -58,7 +59,7 @@ GtkWidget *find(GtkWidget *root, GType type, const gchar *button_text,
   GList *children = gtk_container_get_children(GTK_CONTAINER(root));
   GtkWidget *result = NULL;
   for (GList *w = children; w && !result; w = w->next)
-    result = find(w->data, type, button_text, style);
+    result = find(w->data, type, text, style);
   g_list_free(children);
   return result;
 }
@@ -254,6 +255,89 @@ static void test_navigation(GtkWidget *window, GtkWidget *layout) {
   press_key(window, keys[step++]);
 }
 
+static GtkWidget *filter_menu(GtkWidget *window, const gchar *label) {
+  GtkWidget *menu = find(window, GTK_TYPE_MENU_BUTTON, label, NULL);
+  if (!menu)
+    fail(g_strdup_printf("Missing file filter menu: %s", label));
+  return menu;
+}
+
+static GtkWidget *filter_option(GtkWidget *menu, const gchar *label) {
+  GtkPopover *popover = gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu));
+  GtkWidget *check = popover ? find(GTK_WIDGET(popover), GTK_TYPE_CHECK_BUTTON,
+                                     label, NULL) : NULL;
+  if (!check)
+    fail(g_strdup_printf("Missing checkbox in the file filter popover: %s", label));
+  return check;
+}
+
+/* Quartz can return a stale backing store when the window is occluded.
+ * Ask GTK to paint the allocated widget tree, including its open popover. */
+static void capture_filters(GtkWidget *window, const gchar *name) {
+  gtk_container_check_resize(GTK_CONTAINER(window));
+  GtkAllocation allocation;
+  gtk_widget_get_allocation(window, &allocation);
+  gtk_widget_size_allocate(window, &allocation);
+  cairo_surface_t *surface =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, allocation.width, allocation.height);
+  cairo_t *cr = cairo_create(surface);
+  gtk_widget_draw(window, cr);
+  cairo_destroy(cr);
+  gchar *path = g_strdup_printf("%s/%s.png", destination, name);
+  cairo_status_t written = cairo_surface_write_to_png(surface, path);
+  if (written != CAIRO_STATUS_SUCCESS)
+    fail(cairo_status_to_string(written));
+  g_free(path);
+  cairo_surface_destroy(surface);
+}
+
+static void test_filters(GtkWidget *window) {
+  const gchar *labels[] = {"Specs and tests", "Translations", "index.ts"};
+  /* The fixture includes a spec in a translations folder, so the two
+   * categories hide three distinct files, not four. */
+  const gchar *expected[] = {"Hide files", "Hide files", "Hide files (2)",
+                              "Hide files (3)", "Hide files (4)", "Hide files (4)"};
+  GtkWidget *menu = filter_menu(window, expected[stage - 4]);
+  if (stage == 4) {
+    if (!find(window, GTK_TYPE_LABEL, "✓ 0 / 10 viewed", NULL))
+      fail("Expected all ten files on the initial map");
+    capture_filters(window, "normal");
+    gtk_button_clicked(GTK_BUTTON(menu));
+  } else if (stage == 5) {
+    for (guint i = 0; i < G_N_ELEMENTS(labels); ++i)
+      if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(filter_option(menu, labels[i]))))
+        fail("Filter unexpectedly active on a new map");
+    capture_filters(window, "open");
+    gtk_button_clicked(GTK_BUTTON(filter_option(menu, labels[0])));
+  } else if (stage <= 7) {
+    gtk_button_clicked(GTK_BUTTON(filter_option(menu, labels[stage - 5])));
+  } else if (stage == 8) {
+    gtk_popover_popdown(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
+  } else {
+    if (gtk_widget_get_mapped(GTK_WIDGET(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)))))
+      fail("Filter popover remained open");
+    if (!find(window, GTK_TYPE_LABEL, "✓ 0 / 6 viewed", NULL))
+      fail("Expected six remaining files with all filters enabled");
+    capture_filters(window, "filtered");
+    finish();
+  }
+}
+
+/* Preserve the legacy comparison for the map itself, as well as the zoom
+ * and import buttons. Only the filter and the info text it displaces differ. */
+static void filter_toolbar_rect(GtkWidget *window, GtkWidget *filter) {
+  GtkWidget *import = button(window, "Import flow JSON");
+  gint x, y, end, unused;
+  if (!import || !gtk_widget_translate_coordinates(filter, window, 0, 0, &x, &y) ||
+      !gtk_widget_translate_coordinates(import, window, 0, 0, &end, &unused))
+    fail("Could not measure the changed filter toolbar");
+  gint scale = gtk_widget_get_scale_factor(window);
+  gchar *rect = g_strdup_printf("%d %d %d %d", x * scale, y * scale,
+      (end - x) * scale, gtk_widget_get_allocated_height(filter) * scale);
+  report("filter-rect", rect);
+  g_free(rect);
+}
+
 static gboolean advance(gpointer unused) {
   if (g_get_monotonic_time() - started > 60 * G_USEC_PER_SEC) {
     gchar *message = g_strdup_printf(
@@ -296,6 +380,10 @@ static gboolean advance(gpointer unused) {
   default: {
     if (!layout)
       fail("The visible map disappeared.");
+    if (g_getenv("NATIVE_FILTERS")) {
+      test_filters(window);
+      break;
+    }
     if (g_getenv("NATIVE_MOTION")) {
       start_motion(window, layout);
       return G_SOURCE_REMOVE;
@@ -311,6 +399,8 @@ static gboolean advance(gpointer unused) {
     if (stage == 4) {
       if (g_getenv("NATIVE_APPEARANCE")) {
         static guint toggle_step;
+        if (toggle_step == 0)
+          filter_toolbar_rect(window, filter_menu(window, "Hide files"));
         GtkWidget *toggle = button(window, "Light mode");
         if (!toggle) fail("Missing Light mode control");
         if (toggle_step == 0) {
@@ -357,7 +447,14 @@ static gboolean advance(gpointer unused) {
       gtk_button_clicked(GTK_BUTTON(button(window, "Fit all")));
     } else if (stage == 10) {
       screenshot(window, "fit");
-      gtk_button_clicked(GTK_BUTTON(button(window, "Hide specs")));
+      if (g_getenv("NATIVE_APPEARANCE")) {
+        GtkWidget *menu = filter_menu(window, "Hide files");
+        gtk_button_clicked(GTK_BUTTON(menu));
+        gtk_button_clicked(GTK_BUTTON(filter_option(menu, "Specs and tests")));
+        gtk_popover_popdown(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)));
+      } else {
+        gtk_button_clicked(GTK_BUTTON(button(window, "Hide specs")));
+      }
     } else if (stage == 11) {
       screenshot(window, "hide-specs");
       gtk_button_clicked(GTK_BUTTON(button(window, "100%")));

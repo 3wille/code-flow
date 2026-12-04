@@ -224,7 +224,12 @@ def scenario(s):
         raise AssertionError("Middle drag did not move the rendered map")
     click(238, 145)
     s.capture("06-fit-all")
-    click(340, 145)
+    if MODE == "compare":
+        from navigation import Atspi, find, toggle_specs, until
+        window = until("review window", lambda: find(Atspi.get_desktop(0), "frame", MAIN))
+        toggle_specs(window, "Hide files")
+    else:
+        click(340, 145)
     s.capture("07-hide-specs")
     click(156, 145)
     xdo("key", "Down")

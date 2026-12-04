@@ -1,13 +1,61 @@
 //! Builds the canvas toolbar, search and location rows, and review viewport.
 use super::*;
 
+pub(super) struct FileFilterMenu {
+    button: gtk::MenuButton,
+    checks: [gtk::CheckButton; 3],
+}
+
+impl FileFilterMenu {
+    fn new() -> Self {
+        let button = gtk::MenuButton::new();
+        button.set_label("Hide files");
+        button.set_tooltip_text(Some("Choose which files to hide from the diff map"));
+        let popover = gtk::Popover::new(Some(&button));
+        let list = gtk::Box::new(V, 4);
+        list.set_margin(8);
+        let checks = ["Specs and tests", "Translations", "index.ts"].map(|label| {
+            let check = gtk::CheckButton::with_label(label);
+            list.pack_start(&check, false, false, 0);
+            check
+        });
+        popover.add(&list);
+        list.show_all();
+        button.set_popover(Some(&popover));
+        Self { button, checks }
+    }
+
+    pub(super) fn filters(&self) -> model::FileFilters {
+        let [specs, translations, indexes] = &self.checks;
+        model::FileFilters {
+            specs: specs.is_active(),
+            translations: translations.is_active(),
+            indexes: indexes.is_active(),
+        }
+    }
+
+    pub(super) fn bind(&self, canvas: &Rc<Canvas>) {
+        for check in &self.checks {
+            check.connect_toggled(glib::clone!(@weak canvas => move |_| canvas.search_changed()));
+        }
+    }
+
+    pub(super) fn show_count(&self, hidden: usize) {
+        if self.checks.iter().any(|check| check.is_active()) {
+            self.button.set_label(&format!("Hide files ({hidden})"));
+        } else {
+            self.button.set_label("Hide files");
+        }
+    }
+}
+
 pub(super) struct MapToolbar {
     pub(super) tools: gtk::Box,
     pub(super) zoom_out: gtk::Button,
     pub(super) zoom_in: gtk::Button,
     pub(super) reset: gtk::Button,
     pub(super) fit: gtk::Button,
-    pub(super) spec: gtk::ToggleButton,
+    pub(super) filters: FileFilterMenu,
     pub(super) import: gtk::Button,
     pub(super) info: gtk::Label,
     pub(super) count: gtk::Label,
@@ -47,16 +95,13 @@ impl MapToolbar {
         for b in [&zoom_out, &zoom_in, &reset, &fit] {
             tools.pack_start(b, false, false, 0);
         }
-        let spec = gtk::ToggleButton::with_label("Hide specs");
-        spec.set_tooltip_text(Some(
-            "Hide spec/test files (*.spec.*, *.test.*, test_*.py, spec folders) to reduce noise",
-        ));
+        let filters = FileFilterMenu::new();
         let import = gtk::Button::with_label(if flow.is_some() {
             "Back to folders"
         } else {
             "Import flow JSON"
         });
-        tools.pack_start(&spec, false, false, 0);
+        tools.pack_start(&filters.button, false, false, 0);
         let info = gtk::Label::new(None);
         info.set_ellipsize(pango::EllipsizeMode::End);
         info.set_max_width_chars(30);
@@ -176,7 +221,7 @@ impl MapToolbar {
             zoom_in,
             reset,
             fit,
-            spec,
+            filters,
             import,
             info,
             count,
