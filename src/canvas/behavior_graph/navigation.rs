@@ -19,17 +19,9 @@ pub(super) fn next_changed_box(
     Some((group, node))
 }
 
-#[derive(Default, Clone)]
-struct Links {
-    caller: Option<usize>,
-    called: Option<usize>,
-    // Forward links only. Returning a result does not make the callee a caller.
-    calls: Vec<usize>,
-}
-
 #[derive(Default)]
 pub(super) struct BoxNavigation {
-    links: Vec<Links>,
+    calls: Vec<Vec<usize>>,
     pub(super) review_order: Vec<usize>,
     pub first: Option<usize>,
 }
@@ -42,76 +34,24 @@ impl BoxNavigation {
             .enumerate()
             .map(|(i, n)| (n.id.as_str(), i))
             .collect();
-        let mut links = vec![Links::default(); nodes.len()];
+        let mut calls = vec![Vec::new(); nodes.len()];
         let mut successors = vec![Vec::new(); nodes.len()];
-        // Return-only edges in older diagrams identify the same caller as the
-        // corresponding call. If a callee is shared, prefer the closest caller.
         for edge in &graph.edges {
             let (a, b) = (ids[edge.from.as_str()], ids[edge.to.as_str()]);
             if matches!(edge.kind.as_str(), "call" | "handoff" | "sequence") {
                 successors[a].push((edge.from_anchor.unwrap_or(usize::MAX), b));
             }
-            if matches!(edge.kind.as_str(), "call" | "handoff")
-                && a != b
-                && !links[a].calls.contains(&b)
+            if matches!(edge.kind.as_str(), "call" | "handoff") && a != b && !calls[a].contains(&b)
             {
-                links[a].calls.push(b);
-            }
-            let (parent, child) = match edge.kind.as_str() {
-                "call" => (a, b),
-                "return" => (b, a),
-                _ => continue,
-            };
-            if nodes[parent].depth >= nodes[child].depth {
-                continue;
-            }
-            let distance = |p: usize| {
-                (
-                    nodes[child].depth - nodes[p].depth,
-                    nodes[p].sequence.abs_diff(nodes[child].sequence),
-                    nodes[p].sequence,
-                )
-            };
-            if links[child]
-                .caller
-                .is_none_or(|p| distance(parent) < distance(p))
-            {
-                links[child].caller = Some(parent);
-            }
-        }
-        // Up and Down still follow the authored call relationships.
-        let mut siblings: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
-        for (i, link) in links.iter().enumerate() {
-            siblings.entry(link.caller).or_default().push(i);
-        }
-        for (parent, mut band) in siblings {
-            band.sort_by_key(|&i| (nodes[i].depth, nodes[i].sequence, i));
-            if let Some(parent) = parent {
-                links[parent].called = band.first().copied()
+                calls[a].push(b);
             }
         }
         let review_order = review_order(graph, successors);
         let first = review_order.first().copied();
         Self {
-            links,
+            calls,
             review_order,
             first,
-        }
-    }
-
-    pub fn neighbor(&self, current: usize, direction: &str) -> Option<usize> {
-        let link = self.links.get(current)?;
-        match direction {
-            "left" | "right" => {
-                let (from, to) = if direction == "right" { (0, 1) } else { (1, 0) };
-                self.review_order
-                    .windows(2)
-                    .find(|pair| pair[from] == current)
-                    .map(|pair| pair[to])
-            }
-            "up" => link.caller,
-            "down" => link.called,
-            _ => None,
         }
     }
 
@@ -140,9 +80,8 @@ impl BoxNavigation {
         if !approved {
             return None;
         }
-        self.links
+        self.calls
             .get(caller)?
-            .calls
             .iter()
             .copied()
             .find(|&i| pending(i))
@@ -234,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_caller_navigation_with_the_review_order() {
+    fn follows_calls_and_handoffs_in_review_order() {
         let nodes = [
             ("replace", 3, 2),
             ("ui", 0, 0),
@@ -263,13 +202,6 @@ mod tests {
         })).unwrap();
         let nav = BoxNavigation::new(&graph);
         assert_eq!(nav.first, Some(1));
-        assert_eq!(nav.neighbor(1, "up"), None);
-        assert_eq!(nav.neighbor(1, "down"), Some(2));
-        assert_eq!(nav.neighbor(3, "down"), Some(4));
-        assert_eq!(nav.neighbor(4, "down"), Some(5));
-        assert_eq!(nav.neighbor(7, "up"), Some(0));
-        assert_eq!(nav.neighbor(6, "up"), Some(4));
-        assert_eq!(nav.neighbor(4, "up"), Some(3));
         assert_eq!(nav.review_order, [1, 2, 3, 4, 6, 0, 7, 8, 5]);
     }
 
@@ -308,13 +240,7 @@ mod tests {
         }))
         .unwrap();
         let nav = BoxNavigation::new(&graph);
-        let order: Vec<_> =
-            std::iter::successors(nav.first, |&node| nav.neighbor(node, "right")).collect();
-        assert_eq!(order, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
-        let backward: Vec<_> =
-            std::iter::successors(order.last().copied(), |&node| nav.neighbor(node, "left"))
-                .collect();
-        assert_eq!(backward, order.iter().rev().copied().collect::<Vec<_>>());
+        assert_eq!(nav.review_order, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(
             nav.next_pending(Some(2), |node| [3, 5].contains(&node)),
             Some(3)

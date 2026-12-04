@@ -238,9 +238,8 @@ pub fn help(parent: &gtk::Window) -> gtk::Window {
                 ("Ctrl + ← / →", "Open the previous or next flow"),
                 ("→", "Follow calls, then file cards, then the next flow"),
                 ("←", "Go back along the same review path"),
-                ("↓ / ↑", "Enter a called box or return to its caller"),
                 (
-                    "J / K",
+                    "↓ / ↑ or J / K",
                     "Inspect the next or previous step in the selected box",
                 ),
                 (
