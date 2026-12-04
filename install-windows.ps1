@@ -18,9 +18,9 @@ if (!$GtkPrefix) {
     $GtkPrefix = Split-Path (Split-Path $pkgconf.Source)
 }
 $bin = Join-Path (Resolve-Path -LiteralPath $GtkPrefix).Path 'bin'
-foreach ($name in @('gcc.exe', 'pkgconf.exe', 'libgtk-3-0.dll')) {
-    if (!(Test-Path -LiteralPath (Join-Path $bin $name))) {
-        throw "Missing $name in $bin. Supply the MSYS2 UCRT64 prefix with -GtkPrefix."
+foreach ($item in @('gcc.exe', 'pkgconf.exe', 'libgtk-3-0.dll')) {
+    if (!(Test-Path -LiteralPath (Join-Path $bin $item))) {
+        throw "Missing $item in $bin. Supply the MSYS2 UCRT64 prefix with -GtkPrefix."
     }
 }
 $target = if ($env:CARGO_TARGET_DIR) {
@@ -30,8 +30,8 @@ $target = if ($env:CARGO_TARGET_DIR) {
 }
 $previous = @{}
 try {
-    foreach ($name in @('PATH','PKG_CONFIG','CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER')) {
-        $previous[$name] = [Environment]::GetEnvironmentVariable($name)
+    foreach ($item in @('PATH','PKG_CONFIG','CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER')) {
+        $previous[$item] = [Environment]::GetEnvironmentVariable($item)
     }
     $env:PATH = "$bin;$env:PATH"
     $env:PKG_CONFIG = Join-Path $bin 'pkgconf.exe'
@@ -43,9 +43,9 @@ try {
     Copy-Item -LiteralPath (Join-Path $target 'release\code-flow.exe') -Destination $Destination -Force
     # The desktop launch gets the same Git, Node and Pi configuration as this shell.
     $settings = [ordered]@{ PATH = $env:PATH }
-    foreach ($name in @('PI_CODING_AGENT_DIR','XDG_STATE_HOME','CODE_FLOW_REVIEW_ROOT','CODE_FLOW_PROTECTED_ROOT','CODE_FLOW_REPO','CODE_FLOW_ROOT')) {
-        $value = [Environment]::GetEnvironmentVariable($name)
-        if ($value) { $settings[$name] = $value }
+    foreach ($item in @('PI_CODING_AGENT_DIR','XDG_STATE_HOME','CODE_FLOW_REVIEW_ROOT','CODE_FLOW_PROTECTED_ROOT','CODE_FLOW_REPO','CODE_FLOW_ROOT')) {
+        $value = [Environment]::GetEnvironmentVariable($item)
+        if ($value) { $settings[$item] = $value }
     }
     if ($WindowTitle) { $settings['CODE_FLOW_WINDOW_TITLE'] = $WindowTitle }
     $settings | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Destination 'environment.json') -Encoding UTF8
@@ -60,5 +60,5 @@ try {
     $link.Save()
     Write-Output $shortcut
 } finally {
-    foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name,$previous[$name]) }
+    foreach ($item in $previous.Keys) { [Environment]::SetEnvironmentVariable($item,$previous[$item]) }
 }
