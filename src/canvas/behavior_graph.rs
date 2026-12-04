@@ -17,6 +17,8 @@ pub(super) struct BehaviorGraph {
     map_tools: gtk::Box,
     legacy: [gtk::Box; 3],
     picker: gtk::ComboBoxText,
+    flow_position: gtk::Label,
+    next_flow: gtk::Button,
     legacy_picker: gtk::ComboBoxText,
     description: gtk::Label,
     files: gtk::MenuButton,
@@ -141,11 +143,19 @@ impl BehaviorGraph {
         picker.set_tooltip_text(Some("Choose a flow"));
         for cell in picker.cells() {
             if let Ok(text) = cell.downcast::<gtk::CellRendererText>() {
-                text.set_max_width_chars(58);
+                text.set_max_width_chars(44);
                 text.set_ellipsize(pango::EllipsizeMode::End);
             }
         }
+        let flow_position = label("", "flow-position");
+        flow_position.set_no_show_all(true);
+        toolbar.pack_start(&flow_position, false, false, 0);
         toolbar.pack_start(&picker, false, false, 0);
+        let next_flow = gtk::Button::with_label("Next flow →");
+        next_flow.set_no_show_all(true);
+        next_flow
+            .connect_clicked(glib::clone!(@weak c => move |_| { c.open_next_unreviewed_flow(); }));
+        toolbar.pack_start(&next_flow, false, false, 0);
         let files = gtk::MenuButton::new();
         files.set_label("Changed files");
         files.set_tooltip_text(Some("Browse changed files in this flow"));
@@ -279,6 +289,8 @@ impl BehaviorGraph {
             map_tools: map_tools.clone(),
             legacy,
             picker,
+            flow_position,
+            next_flow,
             legacy_picker: legacy_picker.clone(),
             description,
             files,
@@ -324,6 +336,14 @@ impl BehaviorGraph {
     pub(super) fn update_count(&self, c: &Canvas) {
         let flow = c.flow.borrow();
         let Some(f) = flow.as_ref() else { return };
+        let current = c.graph_group.get();
+        let next = c.next_unreviewed_flow();
+        self.flow_position.set_visible(f.titles.len() > 1);
+        self.flow_position
+            .set_text(&format!("Flow {} of {}", current + 1, f.titles.len()));
+        self.next_flow.set_visible(next.is_some());
+        self.next_flow
+            .set_tooltip_text(next.as_ref().map(|(_, title)| title.as_str()));
         let ids = self.file_indices(c, f);
         self.files.set_label(&format!("{} files", ids.len()));
         let seen = c.review.viewed.borrow();
@@ -354,6 +374,12 @@ impl BehaviorGraph {
             let total = graph.nodes.len();
             let approved = (0..total).filter(|&i| c.box_approved(i)).count();
             self.progress.update(approved, total);
+            let style = self.next_flow.style_context();
+            if approved == total && next.is_some() {
+                style.add_class("flow-next-ready");
+            } else {
+                style.remove_class("flow-next-ready");
+            }
         }
     }
 
@@ -829,6 +855,44 @@ impl BehaviorGraph {
 }
 
 impl Canvas {
+    pub(super) fn next_unreviewed_flow(&self) -> Option<(usize, String)> {
+        let flow = self.flow.borrow();
+        let flow = flow.as_ref()?;
+        let current = self.graph_group.get();
+        let approved = self.review.approved_boxes.borrow();
+        let (group, _) = flow
+            .box_reviews
+            .iter()
+            .enumerate()
+            .filter(|(index, boxes)| {
+                *index != current && boxes.iter().any(|b| !approved.contains(&b.key))
+            })
+            .min_by_key(|(index, _)| (*index <= current, *index))?;
+        let title = &flow.titles[group];
+        Some((
+            group,
+            title
+                .split_once(" · ")
+                .map_or(title.as_str(), |(text, _)| text)
+                .into(),
+        ))
+    }
+
+    pub(super) fn open_next_unreviewed_flow(self: &Rc<Self>) {
+        if let (Some((group, _)), Some(graph)) = (self.next_unreviewed_flow(), self.graph.get()) {
+            graph.legacy_picker.set_active(Some(group as u32));
+            if let Some(graph) = self.behavior() {
+                if graph
+                    .active_review_box()
+                    .is_none_or(|node| self.box_approved(node))
+                {
+                    graph.open_next_unapproved_box(self);
+                }
+            }
+            self.focus_map();
+        }
+    }
+
     pub(super) fn focused_review_file(&self) -> Option<usize> {
         if let Some((group, file)) = self.evidence_focus.get() {
             if group == self.graph_group.get() {

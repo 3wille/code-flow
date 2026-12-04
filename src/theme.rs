@@ -152,7 +152,7 @@ mod tests {
                 ("text", &["bg", "panel", "raised", "user_bg"][..]),
                 ("text_dim", &["bg", "panel", "raised"]),
                 ("muted", &["bg", "panel", "raised", "good_bg"]),
-                ("accent", &["bg", "raised"]),
+                ("accent", &["bg", "raised", "user_bg", "hover"]),
                 ("selection_fg", &["selection_bg"]),
                 ("on_accent", &["accent_solid"]),
                 ("good", &["good_bg", "bg", "panel"]),

@@ -69,6 +69,9 @@ label.stat-files { color: @cf_text_dim; }
 .diff-card.dependency-selected { border-color: @cf_purple; }
 
 .behavior-header { padding: 5px 4px; }
+.flow-position { font-family: sans-serif; font-size: 12px; font-weight: bold; color: @cf_muted; }
+button.flow-next-ready { background-color: @cf_user_bg; border-color: @cf_accent; color: @cf_accent; font-weight: bold; }
+button.flow-next-ready:hover { background-color: @cf_hover; }
 .behavior-count, .behavior-depth { color: @cf_muted; }
 .behavior-depth { font-weight: bold; }
 .behavior-node { background-color: @cf_panel; border: 1px solid @cf_line_strong; border-radius: 9px; }

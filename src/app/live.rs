@@ -72,6 +72,7 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         "Editor/BalanceBlock/index.tsx",
         "document/italianInvoiceDiscount.ts",
         "pdf/generatePdfBlocks.ts",
+        "pdf/finishPreview.ts",
     ];
     let patch = "@@ -270,3 +270,5 @@ BalanceBlock\n   return (\n-    <BalanceRow key={key} />\n+    <Fragment key={key}>\n+      <BalanceRow />\n+      {showHint && <DiscountHint />}\n+    </Fragment>\n   )\n";
     let helper = "@@ -10,2 +10,3 @@\n export function supportsDiscount(document) {\n+  return document.taxType.startsWith('IT-')\n }\n";
@@ -98,7 +99,7 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     let next = "Check whether the document qualifies for the hint.";
     let bundle = json!({"format":"flowgen-pr-review-v1","head":head,"merge":base,
     "flows":[{"title":"Read the discount hint in the price block","description":"The editor still shows one discount. The hint explains what changes in the PDF.",
-        "steps":[{"purpose":"Review the discount hint","files":files,"node":"hint"}],
+        "steps":[{"purpose":"Review the discount hint","files":&files[..3],"node":"hint"}],
         "graph":{"nodes":[
             {"id":"hint","title":"Show the discount hint","file":files[0],"layer":"Editor","depth":0,"sequence":0,
              "summary":"The editor still shows one discount. The hint explains what changes in the PDF.",
@@ -108,6 +109,16 @@ fn map_and_code_keeps_the_action_with_its_diff() {
             {"id":"pdf","title":"Prepare the PDF positions","file":files[2],"layer":"PDF preview","depth":0,"sequence":1,
              "anchors":[{"line":11,"kind":"return","show":"Prepare the discount positions for the PDF."}]}
         ],"edges":[{"from":"hint","to":"check","kind":"call","label":"Check eligibility","fromAnchor":1}]}
+    },{
+        "title":"Finish the PDF preview",
+        "steps":[{"purpose":"Finish the preview","files":[files[3]],"node":"finish"}],
+        "graph":{"nodes":[{
+            "id":"finish","title":"Finish the preview","file":files[3],"layer":"PDF preview","depth":0,"sequence":0,
+            "anchors":[{"line":11,"kind":"return","show":"Show the completed preview."}]
+        },{
+            "id":"check-preview","title":"Check the preview","file":files[3],"layer":"PDF preview","depth":0,"sequence":1,
+            "anchors":[{"line":10,"kind":"call","show":"Check which document is open."}]
+        }],"edges":[]}
     }]});
     app.selection.replace(Some((String::new(),Some(json!({"number":27698,"title":"Explain the discount in PDF preview","headRefOid":head,"baseRefOid":base,"state":"OPEN","changedFiles":3})))));
     app.show_overview();
@@ -167,6 +178,40 @@ fn map_and_code_keeps_the_action_with_its_diff() {
             button.label().as_deref() == Some("Next box →")
         })
     };
+    let assert_flow_position = |expected| {
+        let label = mapped_widget(board.widget.upcast_ref(), &|label: &gtk::Label| {
+            label.style_context().has_class("flow-position")
+        })
+        .unwrap();
+        assert_eq!(label.text().as_str(), expected);
+    };
+    assert_flow_position("Flow 1 of 2");
+    let toolbar_next = || {
+        mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+            button.label().as_deref() == Some("Next flow →")
+                && !button
+                    .parent()
+                    .is_some_and(|parent| parent.style_context().has_class("map-code-footer"))
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        toolbar_next().tooltip_text().as_deref(),
+        Some("Finish the PDF preview")
+    );
+    toolbar_next().clicked();
+    assert_flow_position("Flow 2 of 2");
+    assert!(board.navigate_flow(false));
+    assert_flow_position("Flow 1 of 2");
+    let footer_next = || {
+        mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+            button.label().as_deref() == Some("Next flow →")
+                && button
+                    .parent()
+                    .is_some_and(|parent| parent.style_context().has_class("map-code-footer"))
+        })
+    };
+    assert!(footer_next().is_none());
     assert!(next_box().is_none());
     assert_progress("3 boxes left", "0/3", 0.);
     let action = || {
@@ -315,16 +360,28 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         assert!(newly_approved.len() < 3);
         button.set_active(true);
         assert!(button.is_active());
-        newly_approved.push(button);
+        newly_approved.push(button.accessible().unwrap().name().unwrap());
     }
     assert_progress("✓ All boxes reviewed", "3/3", 1.);
     assert!(next_box().is_none());
+    assert!(toolbar_next().style_context().has_class("flow-next-ready"));
     wait_frame();
-    assert!(feedback("✦ All boxes checked off!")
+    assert!(feedback("✦ Flow done. Next flow is ready.")
         .unwrap()
         .reveals_child());
     crate::widgets::capture_window(&app.window, &output.join("flow-reviewed.png"));
-    for button in newly_approved {
+    assert_flow_position("Flow 1 of 2");
+    footer_next().unwrap().clicked();
+    assert_flow_position("Flow 2 of 2");
+    assert_eq!(action().text().as_str(), "Show the completed preview.");
+    assert!(footer_next().is_none());
+    assert!(board.navigate_flow(false));
+    assert_flow_position("Flow 1 of 2");
+    for name in newly_approved {
+        let button = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::CheckButton| {
+            button.accessible().and_then(|item| item.name()).as_ref() == Some(&name)
+        })
+        .unwrap();
         button.set_active(false);
     }
 
@@ -378,7 +435,9 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     assert!(toast.reveals_child());
     assert_eq!(toast.transition_duration(), 0);
     crate::widgets::capture_window(&app.window, &output.join("file-reviewed.png"));
-    until("confirmation dismisses itself", 4, || !toast.reveals_child());
+    until("confirmation dismisses itself", 4, || {
+        !toast.reveals_child()
+    });
     settings.set_gtk_enable_animations(animations);
     double_click(&file_title());
     assert!(press(key::v, ModifierType::empty()));

@@ -260,7 +260,9 @@ impl Canvas {
                     let complete = self
                         .behavior()
                         .is_some_and(|g| g.next_unapproved_box(self).is_none());
-                    let message = if complete {
+                    let message = if complete && self.next_unreviewed_flow().is_some() {
+                        "✦ Flow done. Next flow is ready."
+                    } else if complete {
                         "✦ All boxes checked off!"
                     } else {
                         "✓ Box checked off"

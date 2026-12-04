@@ -50,7 +50,6 @@ impl ReviewFocus {
         let next = widgets::button("Next box →");
         theme::style(&next, "primary");
         next.set_no_show_all(true);
-        next.set_tooltip_text(Some("Go to the next box that needs review in this flow"));
         let viewed = widgets::button("Mark file viewed");
         viewed.set_tooltip_text(Some("Mark all changes in this file as viewed"));
         footer.pack_start(&location, true, true, 0);
@@ -80,7 +79,11 @@ impl ReviewFocus {
             .connect_clicked(glib::clone!(@weak c => move |_| c.toggle_viewed()));
         self.next.connect_clicked(glib::clone!(@weak c => move |_| {
             if let Some(graph) = c.behavior() {
-                graph.open_next_unapproved_box(&c);
+                if graph.next_unapproved_box(&c).is_some() {
+                    graph.open_next_unapproved_box(&c);
+                } else {
+                    c.open_next_unreviewed_flow();
+                }
             }
         }));
         self.viewed
@@ -136,13 +139,29 @@ impl ReviewFocus {
         let location = anchor.map_or_else(String::new, |anchor| {
             format!("Line {} · Selected step", anchor.line)
         });
-        set_label(&self.location, &location);
         let graph = c.behavior();
         let active = graph.and_then(|g| g.active_review_box());
         let selected_files = c.has_evidence_selection();
         let approved = !selected_files && active.is_some_and(|node| c.box_approved(node));
+        let next_box = graph.is_some_and(|g| g.next_unapproved_box(c).is_some());
+        let next_flow = (!next_box).then(|| c.next_unreviewed_flow()).flatten();
         self.next
-            .set_visible(approved && graph.is_some_and(|g| g.next_unapproved_box(c).is_some()));
+            .set_visible(approved && (next_box || next_flow.is_some()));
+        self.next.set_label(if next_box {
+            "Next box →"
+        } else {
+            "Next flow →"
+        });
+        self.next.set_tooltip_text(if next_box {
+            Some("Go to the next box that needs review in this flow")
+        } else {
+            next_flow.as_ref().map(|(_, title)| title.as_str())
+        });
+        let footer_text = match (approved, next_flow) {
+            (true, Some((_, title))) => format!("Up next · {title}"),
+            _ => location,
+        };
+        set_label(&self.location, &footer_text);
         let style = self.approve.style_context();
         if approved {
             style.remove_class("primary");
