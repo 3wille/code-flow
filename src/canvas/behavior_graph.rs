@@ -808,7 +808,6 @@ impl BehaviorGraph {
     }
 
     fn neighbor(&self, c: &Canvas, forward: bool) -> Option<ReviewStop> {
-        let route = self.review_route(c);
         let current = self
             .selected
             .get()
@@ -819,6 +818,16 @@ impl BehaviorGraph {
                     .filter(|(group, _)| *group == c.graph_group.get())
                     .map(|(_, file)| ReviewStop::File(file))
             });
+        self.neighbor_from(c, current, forward)
+    }
+
+    fn neighbor_from(
+        &self,
+        c: &Canvas,
+        current: Option<ReviewStop>,
+        forward: bool,
+    ) -> Option<ReviewStop> {
+        let route = self.review_route(c);
         let Some(current) = current.filter(|stop| route.contains(stop)) else {
             return route.first().copied();
         };
@@ -851,6 +860,15 @@ impl BehaviorGraph {
 
     pub(super) fn navigate(&self, c: &Rc<Canvas>, forward: bool) {
         self.navigate_review(c, forward, StepEdge::First);
+    }
+
+    pub(super) fn advance_after_box_approval(&self, c: &Rc<Canvas>, node: usize) {
+        if let Some(stop) = self.neighbor_from(c, Some(ReviewStop::Box(node)), true) {
+            self.open_review_stop(c, stop, StepEdge::First);
+        } else {
+            self.cross_flow_boundary(c, true, StepEdge::First);
+        }
+        c.focus_map();
     }
 
     fn navigate_review(&self, c: &Rc<Canvas>, forward: bool, edge: StepEdge) {
