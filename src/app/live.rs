@@ -291,6 +291,8 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     .unwrap();
     assert!(!map_back.is_sensitive());
     view.grab_focus();
+    assert!(press(key::Up, ModifierType::empty()));
+    assert_eq!(action().text().as_str(), first);
     assert!(press(key::Down, ModifierType::empty()));
     assert_eq!(action().text().as_str(), next);
     assert!(press(key::Up, ModifierType::empty()));
