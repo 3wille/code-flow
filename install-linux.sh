@@ -5,10 +5,13 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")" && pwd)
 bin="${XDG_BIN_HOME:-$HOME/.local/bin}"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
-lib="$data/code-flow/bin"
-entry="$data/applications/code-flow.desktop"
-icon="$data/icons/hicolor/scalable/apps/code-flow.svg"
-destinations=("$lib/code-flow" "$icon" "$bin/code-flow" "$entry")
+id="${CODE_FLOW_DESKTOP_ID:-code-flow}"
+name="${CODE_FLOW_DESKTOP_NAME:-Code Flow}"
+[[ "$id" =~ ^[a-zA-Z0-9_-]+$ && "$name" != *$'\n'* && "$name" != *$'\r'* ]] || { echo 'Invalid desktop name or ID.' >&2; exit 2; }
+lib="$data/$id/bin"
+entry="$data/applications/$id.desktop"
+icon="$data/icons/hicolor/scalable/apps/$id.svg"
+destinations=("$lib/code-flow" "$icon" "$bin/$id" "$entry")
 for dest in "${destinations[@]}"; do
     if [[ -e "$dest" || -L "$dest" ]]; then
         echo "$dest already exists. Move it aside to install this build." >&2
@@ -40,8 +43,8 @@ install -m 644 "$root/code-flow.svg" "${pending[1]}"
     echo '#!/usr/bin/env bash'
     printf 'export PATH=%q\n' "$PATH"
     printf 'export PI_CODING_AGENT_DIR=%q\n' "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
-    for name in XDG_STATE_HOME CODE_FLOW_REVIEW_ROOT CODE_FLOW_PROTECTED_ROOT CODE_FLOW_REPO CODE_FLOW_ROOT; do
-        if [[ -n "${!name:-}" ]]; then printf 'export %s=%q\n' "$name" "${!name}"; fi
+    for setting in XDG_STATE_HOME CODE_FLOW_REVIEW_ROOT CODE_FLOW_PROTECTED_ROOT CODE_FLOW_REPO CODE_FLOW_ROOT CODE_FLOW_WINDOW_TITLE; do
+        if [[ -n "${!setting:-}" ]]; then printf 'export %s=%q\n' "$setting" "${!setting}"; fi
     done
     printf 'exec %q "$@"\n' "$lib/code-flow"
 } > "${pending[2]}"
@@ -49,10 +52,10 @@ chmod 755 "${pending[2]}"
 cat > "${pending[3]}" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Code Flow
+Name=$name
 Comment=Review Git branches and pull requests
-Exec="$bin/code-flow"
-Icon=code-flow
+Exec="$bin/$id"
+Icon=$id
 StartupWMClass=code-flow
 Terminal=false
 Categories=Development;
@@ -62,4 +65,4 @@ for i in "${!destinations[@]}"; do
     ln -T -- "${pending[i]}" "${destinations[i]}"
     created+=("${destinations[i]}")
 done
-printf 'Installed %s and %s\n' "$bin/code-flow" "$entry"
+printf 'Installed %s and %s\n' "$bin/$id" "$entry"

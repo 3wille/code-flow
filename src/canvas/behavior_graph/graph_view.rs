@@ -12,19 +12,10 @@ impl BehaviorGraph {
         let node = &graph.nodes[index];
         let z = c.zoom.get();
         let px = |n: f64| (n * z).round().max(1.) as i32;
-        let width = px(432.);
+        let width = px(392.);
         let frame = gtk::Box::new(V, 0);
         theme::style(&frame, "behavior-node");
         frame.set_size_request(width, -1);
-        if !node.summary.is_empty() {
-            let summary = label(&node.summary, "behavior-summary");
-            summary.set_line_wrap(true);
-            summary.set_line_wrap_mode(pango::WrapMode::WordChar);
-            summary.set_max_width_chars(1);
-            style(&summary, css);
-            frame.style_context().add_class("has-summary");
-            frame.pack_start(&summary, false, false, 0);
-        }
         let head = gtk::Box::new(V, px(3.));
         theme::style(&head, "behavior-node-head");
         style(&head, css);
@@ -47,23 +38,18 @@ impl BehaviorGraph {
         title.set_tooltip_text(Some(&node.title));
         style(&title, css);
         top.pack_start(&title, true, true, 0);
-        if !node.layer.is_empty() {
-            let layer = label(&node.layer, "behavior-layer");
-            style(&layer, css);
-            top.pack_end(&layer, false, false, 0);
-        }
         let meta = gtk::Box::new(H, px(6.));
-        head.pack_start(&meta, false, false, 0);
-        let path_button = gtk::Button::new();
-        theme::style(&path_button, "behavior-box-title");
-        path_button.set_can_focus(false);
-        path_button.connect_clicked(glib::clone!(@weak select => move |_| select.clicked()));
-        let path = label(&node.file, "behavior-path");
-        path.set_ellipsize(pango::EllipsizeMode::Middle);
+        let caption = if node.layer.is_empty() {
+            node.file.rsplit('/').next().unwrap_or(&node.file)
+        } else {
+            &node.layer
+        };
+        let path = label(caption, "behavior-path");
+        path.set_ellipsize(pango::EllipsizeMode::End);
         path.set_tooltip_text(Some(&node.file));
         style(&path, css);
-        path_button.add(&path);
-        meta.pack_start(&path_button, true, true, 0);
+        meta.pack_start(&path, true, true, 0);
+        head.pack_start(&meta, false, false, 0);
         let revision = label("", "behavior-layer");
         style(&revision, css);
         revision.set_no_show_all(true);
@@ -87,21 +73,21 @@ impl BehaviorGraph {
             }
         }));
         meta.pack_end(&called_change, false, false, 0);
-        let approved = super::super::review_widgets::approval(
-            &format!("Approve box: {}", node.title),
+        let approved = gtk::CheckButton::new();
+        theme::style(&approved, "behavior-approve");
+        approved.set_tooltip_text(Some(
             "Approve this box and the changes covered by its steps (V)",
-        );
-        if let Some(child) = approved.child() {
-            style(&child, css);
+        ));
+        if let Some(a) = approved.accessible() {
+            a.set_name(&format!("Approve box: {}", node.title));
         }
         approved.connect_toggled(glib::clone!(@weak c => move |button| {
-            let Some(g) = c.behavior() else {return};
-            if g.syncing.get() {return}
-            let requested = button.is_active();
-            if g.selected.get().map(|(n,_)| n) != Some(index) || g.inspector.in_file_review() {
-                g.select_box(&c,index);
+            let Some(graph) = c.behavior() else { return };
+            if graph.syncing.get() { return; }
+            if graph.selected.get().map(|(node, _)| node) != Some(index) || graph.inspector.in_file_review() {
+                graph.select_box(&c, index);
             }
-            c.set_box_approved(index,requested);
+            c.set_box_approved(index, button.is_active());
         }));
         title_row.pack_end(&approved, false, false, 0);
         frame.pack_start(&head, false, false, 0);
@@ -112,41 +98,6 @@ impl BehaviorGraph {
             theme::style(&b, "behavior-row");
             style(&b, css);
             let h = gtk::Box::new(H, px(6.));
-            let changed = c
-                .paths
-                .get(&node.file)
-                .and_then(|&i| c.patches[i].source_row(anchor.line, anchor.side == "base"))
-                .map(|(_, kind)| kind);
-            let (marker, tag) = match changed {
-                Some("add") => ("+", "good"),
-                Some("del") => ("−", "bad"),
-                _ => ("", ""),
-            };
-            let coordinate = format!("{marker}{}", anchor.line);
-            let line = label(&coordinate, "behavior-coordinate");
-            line.set_width_chars(6);
-            line.set_xalign(1.);
-            style(&line, css);
-            if !tag.is_empty() {
-                line.style_context().add_class(if tag == "good" {
-                    "behavior-add"
-                } else {
-                    "behavior-del"
-                });
-            }
-            h.pack_start(&line, false, false, 0);
-            let k = label(&anchor.kind, "behavior-kind");
-            k.set_width_chars(5);
-            let class = match anchor.kind.as_str() {
-                "if" | "condition" => "behavior-if",
-                "error" | "throw" => "behavior-error",
-                "write" | "db" => "behavior-write",
-                "return" => "behavior-return",
-                _ => "behavior-call",
-            };
-            k.style_context().add_class(class);
-            style(&k, css);
-            h.pack_start(&k, false, false, 0);
             let s = label(&anchor.show, "behavior-statement");
             s.set_line_wrap(true);
             s.set_line_wrap_mode(pango::WrapMode::WordChar);
@@ -303,6 +254,7 @@ impl BehaviorGraph {
         }
         let paths = RefCell::new(scene.lines);
         area.connect_draw(glib::clone!(@strong highlight, @weak c => @default-return glib::Propagation::Proceed, move |w, ctx| {
+            draw_map_grid(w, ctx, &c, z);
             let selected = c.behavior().and_then(|g| {
                 if !g.inspector.widget.is_visible() || g.inspector.in_file_review() { return None; }
                 let pair = g.selected.get()?;
@@ -377,4 +329,20 @@ impl BehaviorGraph {
         self.sync_progress(c);
         self.sync_navigation(c);
     }
+}
+
+fn draw_map_grid(area: &gtk::DrawingArea, cr: &cairo::Context, canvas: &Canvas, zoom: f64) {
+    let (left, top) = canvas.viewport();
+    let right = left + canvas.scroll.hadjustment().page_size();
+    let bottom = top + canvas.scroll.vadjustment().page_size();
+    let spacing = (18. * zoom).round().max(12.) as i32;
+    let align = |value: f64| (value as i32).div_euclid(spacing) * spacing;
+    let color = theme::color(area, "line_strong");
+    cr.set_source_rgba(color.red(), color.green(), color.blue(), 0.48);
+    for y in (align(top)..bottom.ceil() as i32).step_by(spacing as usize) {
+        for x in (align(left)..right.ceil() as i32).step_by(spacing as usize) {
+            cr.rectangle(f64::from(x), f64::from(y), 1., 1.);
+        }
+    }
+    let _ = cr.fill();
 }

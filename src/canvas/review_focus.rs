@@ -1,0 +1,166 @@
+//! The selected action and its review controls, above and below the diff.
+use super::{Canvas, H, V};
+use crate::{theme, widgets};
+use gtk::prelude::*;
+use std::rc::Rc;
+
+pub(super) struct ReviewFocus {
+    pub heading: gtk::Box,
+    pub navigation: gtk::Box,
+    pub footer: gtk::Box,
+    pub path: gtk::Label,
+    title: gtk::Label,
+    action: gtk::Label,
+    context: gtk::Label,
+    location: gtk::Label,
+    approve: gtk::Button,
+    viewed: gtk::Button,
+}
+
+impl ReviewFocus {
+    pub fn new() -> Self {
+        let heading = gtk::Box::new(V, 4);
+        heading.set_no_show_all(true);
+        theme::style(&heading, "map-code-focus");
+        let title = widgets::label("", &["map-code-focus-title"]);
+        let action = wrapped("Select a step to review its code.", "map-code-action");
+        let context = wrapped("", "map-code-context");
+        context.set_lines(2);
+        context.set_ellipsize(pango::EllipsizeMode::End);
+        let top = gtk::Box::new(H, 8);
+        let navigation = gtk::Box::new(H, 4);
+        navigation.set_valign(gtk::Align::Center);
+        top.pack_start(&title, true, true, 0);
+        top.pack_end(&navigation, false, false, 0);
+        heading.pack_start(&top, false, false, 0);
+        heading.pack_start(&action, false, false, 0);
+        heading.pack_start(&context, false, false, 0);
+
+        let path = widgets::label("Changes in this flow", &["map-code-path"]);
+        path.set_ellipsize(pango::EllipsizeMode::Start);
+        path.set_max_width_chars(40);
+        let footer = gtk::Box::new(H, 6);
+        footer.set_no_show_all(true);
+        theme::style(&footer, "map-code-footer");
+        let location = widgets::label("", &["muted"]);
+        location.set_ellipsize(pango::EllipsizeMode::End);
+        let approve = widgets::button("Approve box");
+        theme::style(&approve, "primary");
+        let viewed = widgets::button("Mark file viewed");
+        viewed.set_tooltip_text(Some("Mark all changes in this file as viewed"));
+        footer.pack_start(&location, true, true, 0);
+        footer.pack_end(&approve, false, false, 0);
+        footer.pack_end(&viewed, false, false, 0);
+        for child in heading.children().into_iter().chain(footer.children()) {
+            child.show_all();
+        }
+        Self {
+            heading,
+            navigation,
+            footer,
+            path,
+            title,
+            action,
+            context,
+            location,
+            approve,
+            viewed,
+        }
+    }
+
+    pub fn bind(&self, c: &Rc<Canvas>) {
+        self.approve
+            .connect_clicked(glib::clone!(@weak c => move |_| c.toggle_viewed()));
+        self.viewed
+            .connect_clicked(glib::clone!(@weak c => move |_| {
+                if let Some(file) = c.focused_review_file() {
+                    let viewed = c.review.viewed.borrow().contains(&file);
+                    c.set_viewed(file, !viewed);
+                    c.sync_review_focus();
+                }
+            }));
+    }
+
+    pub fn set_visible(&self, visible: bool) {
+        self.heading.set_visible(visible);
+        self.footer.set_visible(visible);
+        if !visible {
+            self.path.set_text("Changes in this flow");
+            self.path.set_tooltip_text(None);
+        }
+    }
+
+    pub fn update(&self, c: &Canvas, node: Option<&super::review_flow::GraphNode>, step: usize) {
+        let file = c.focused_review_file();
+        let anchor = node.and_then(|node| node.anchors.get(step));
+        let source = node
+            .map(|node| node.file.as_str())
+            .or_else(|| file.map(|file| c.files[file].path.as_str()));
+        set_label(
+            &self.title,
+            node.map_or("Changes in this flow", |node| &node.title),
+        );
+        set_label(
+            &self.action,
+            anchor
+                .map(|anchor| anchor.show.as_str())
+                .or_else(|| file.map(|_| "Review changes in this file."))
+                .or_else(|| node.map(|node| node.title.as_str()))
+                .unwrap_or("Select a step to review its code."),
+        );
+        let summary = node.map_or("", |node| node.summary.as_str());
+        set_label(&self.context, summary);
+        self.context
+            .set_tooltip_text((!summary.is_empty()).then_some(summary));
+        self.context.set_visible(!summary.is_empty());
+        if let Some(path) = source {
+            set_label(&self.path, path);
+            self.path.set_tooltip_text(Some(path));
+        } else {
+            set_label(&self.path, "Changes in this flow");
+            self.path.set_tooltip_text(None);
+        }
+        let location = anchor.map_or_else(String::new, |anchor| {
+            format!("Line {} · Selected step", anchor.line)
+        });
+        set_label(&self.location, &location);
+        let active = c.behavior().and_then(|g| g.active_review_box());
+        let selected_files = c.has_evidence_selection();
+        self.approve.set_label(if selected_files {
+            "Approve selected"
+        } else if active.is_some_and(|node| c.box_approved(node)) {
+            "✓ Box approved"
+        } else if active.is_some() {
+            "Approve box"
+        } else {
+            "Approve changes"
+        });
+        self.approve
+            .set_tooltip_text(Some("Approve the current review selection (V)"));
+        self.approve
+            .set_sensitive(active.is_some() || c.has_evidence_focus() || selected_files);
+        self.viewed.set_sensitive(file.is_some());
+        self.viewed.set_label(
+            if file.is_some_and(|file| c.review.viewed.borrow().contains(&file)) {
+                "✓ File viewed"
+            } else {
+                "Mark file viewed"
+            },
+        );
+    }
+}
+
+fn wrapped(text: &str, class: &str) -> gtk::Label {
+    let label = widgets::label(text, &[class]);
+    label.set_line_wrap(true);
+    label.set_line_wrap_mode(pango::WrapMode::WordChar);
+    label.set_max_width_chars(55);
+    label.set_selectable(true);
+    label
+}
+
+fn set_label(label: &gtk::Label, text: &str) {
+    if label.text().as_str() != text {
+        label.set_text(&widgets::display_text(text));
+    }
+}

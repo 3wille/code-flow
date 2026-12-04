@@ -32,6 +32,136 @@ fn mapped_widget<T: glib::object::IsA<gtk::Widget>>(
         .find_map(|w| mapped_widget(w, accepts))
 }
 
+fn highlighted(view: &gtk::TextView, name: &str) -> bool {
+    let buffer = view.buffer().unwrap();
+    let tag = buffer.tag_table().unwrap().lookup(name).unwrap();
+    let mut line = buffer.iter_at_mark(&buffer.get_insert().unwrap());
+    line.set_line_offset(0);
+    line.has_tag(&tag)
+}
+
+#[test]
+#[ignore = "requires a visible GTK desktop and a capture directory"]
+fn map_and_code_keeps_the_action_with_its_diff() {
+    let output = PathBuf::from(std::env::var_os("CODE_FLOW_BENCH_OUTPUT").unwrap());
+    assert!(std::env::var_os("XDG_STATE_HOME").is_some());
+    fs::create_dir_all(&output).unwrap();
+    let state = backend::state_dir();
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("appearance"), "light").unwrap();
+    gtk::init().unwrap();
+    let app = App::new(crate::theme::Appearance::new(true));
+    let files = [
+        "Editor/BalanceBlock/index.tsx",
+        "document/italianInvoiceDiscount.ts",
+        "pdf/generatePdfBlocks.ts",
+    ];
+    let patch = "@@ -270,3 +270,5 @@ BalanceBlock\n   return (\n-    <BalanceRow key={key} />\n+    <Fragment key={key}>\n+      <BalanceRow />\n+      {showHint && <DiscountHint />}\n+    </Fragment>\n   )\n";
+    let helper = "@@ -10,2 +10,3 @@\n export function supportsDiscount(document) {\n+  return document.taxType.startsWith('IT-')\n }\n";
+    let head = "b".repeat(40);
+    let base = "a".repeat(40);
+    let review = backend::Review {
+        head: head.clone(),
+        base: base.clone(),
+        merge: base.clone(),
+        scope: backend::pr_scope(27698),
+        files: files
+            .iter()
+            .enumerate()
+            .map(|(i, path)| crate::canvas::FilePatch {
+                path: (*path).into(),
+                old_path: (*path).into(),
+                status: "M".into(),
+                patch: if i == 0 { patch.into() } else { helper.into() },
+                file_commit: None,
+            })
+            .collect(),
+    };
+    let first = "Keep one discount row and make room for the hint.";
+    let next = "Check whether the document qualifies for the hint.";
+    let bundle = json!({"format":"flowgen-pr-review-v1","head":head,"merge":base,
+    "flows":[{"title":"Read the discount hint in the price block","description":"The editor still shows one discount. The hint explains what changes in the PDF.",
+        "steps":[{"purpose":"Review the discount hint","files":files,"node":"hint"}],
+        "graph":{"nodes":[
+            {"id":"hint","title":"Show the discount hint","file":files[0],"layer":"Editor","depth":0,"sequence":0,
+             "summary":"The editor still shows one discount. The hint explains what changes in the PDF.",
+             "anchors":[{"line":271,"kind":"return","show":first},{"line":273,"kind":"call","show":next}]},
+            {"id":"check","title":"Check discount eligibility","file":files[1],"layer":"Shared check","depth":1,"sequence":0,
+             "anchors":[{"line":11,"kind":"return","show":"Check which VAT type the document uses."}]},
+            {"id":"pdf","title":"Prepare the PDF positions","file":files[2],"layer":"PDF preview","depth":0,"sequence":1,
+             "anchors":[{"line":11,"kind":"return","show":"Prepare the discount positions for the PDF."}]}
+        ],"edges":[{"from":"hint","to":"check","kind":"call","label":"Check eligibility","fromAnchor":1}]}
+    }]});
+    app.selection.replace(Some((String::new(),Some(json!({"number":27698,"title":"Explain the discount in PDF preview","headRefOid":head,"baseRefOid":base,"state":"OPEN","changedFiles":3})))));
+    app.show_overview();
+    app.window.show_all();
+    app.mode.set_active(Some(1));
+    app.pr.set_text("27698");
+    app.notebook.hide();
+    app.window.maximize();
+    app.cancel.replace(Some(Arc::new(AtomicBool::new(false))));
+    app.draw_map(
+        &review,
+        Some(&serde_json::to_vec(&bundle).unwrap()),
+        false,
+        None,
+    );
+    let wait_frame = || {
+        let frame = Instant::now();
+        until("paint the redesign", 8, || {
+            frame.elapsed() >= Duration::from_millis(450)
+        });
+    };
+    until("show the flow map", 10, || app.map_visible());
+    wait_frame();
+    let board = app.board.borrow().clone().unwrap();
+    let action = || {
+        mapped_widget(board.widget.upcast_ref(), &|label: &gtk::Label| {
+            label.style_context().has_class("map-code-action")
+        })
+        .unwrap()
+    };
+    let diff = || {
+        mapped_widget(board.widget.upcast_ref(), &|text: &gtk::TextView| {
+            text.accessible().and_then(|a| a.name()).as_deref() == Some("Changes in this flow")
+        })
+        .unwrap()
+    };
+    assert_eq!(action().text().as_str(), first);
+    crate::widgets::capture_window(&app.window, &output.join("map-and-code.png"));
+    let assert_code_width = || {
+        let (code, map) = (diff().allocated_width(), board.scroll.allocated_width());
+        assert!(code > map, "Diff width {code}, map width {map}");
+    };
+    assert_code_width();
+    assert!(highlighted(&diff(), "flow-current-step"));
+    board.navigate_step(true);
+    assert_eq!(action().text().as_str(), next);
+    assert!(highlighted(&diff(), "flow-current-step"));
+    app.toggle_sidebar();
+    wait_frame();
+    assert!(app.notebook.is_mapped());
+    crate::widgets::capture_window(&app.window, &output.join("map-and-code-sidebar.png"));
+    assert_code_width();
+    let approve = mapped_widget(board.widget.upcast_ref(), &|b: &gtk::Button| {
+        b.label().as_deref() == Some("Approve box")
+    })
+    .unwrap();
+    approve.clicked();
+    assert_eq!(approve.label().as_deref(), Some("✓ Box approved"));
+    let viewed = mapped_widget(board.widget.upcast_ref(), &|b: &gtk::Button| {
+        b.tooltip_text().as_deref() == Some("Mark all changes in this file as viewed")
+    })
+    .unwrap();
+    let expected = if viewed.label().as_deref() == Some("✓ File viewed") {
+        "Mark file viewed"
+    } else {
+        "✓ File viewed"
+    };
+    viewed.clicked();
+    assert_eq!(viewed.label().as_deref(), Some(expected));
+}
+
 #[test]
 #[ignore = "requires a visible desktop, authorized live PR/Pi, and isolated state"]
 fn review_by_flow() {
@@ -124,13 +254,6 @@ fn review_by_flow() {
                 && v.accessible()
                     .is_some_and(|item| item.name().as_deref() == Some("Changes in this flow"))
         })
-    };
-    let highlighted = |view: &gtk::TextView, name: &str| {
-        let buffer = view.buffer().unwrap();
-        let tag = buffer.tag_table().unwrap().lookup(name).unwrap();
-        let mut line = buffer.iter_at_mark(&buffer.get_insert().unwrap());
-        line.set_line_offset(0);
-        line.has_tag(&tag)
     };
     until("first step is highlighted in the changes list", 10, || {
         source().is_some_and(|view| highlighted(&view, "flow-current-step"))

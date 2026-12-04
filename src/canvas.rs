@@ -16,6 +16,7 @@ mod patch_view;
 mod progress;
 mod render;
 mod review_flow;
+mod review_focus;
 mod session;
 mod surface;
 mod zoom;
@@ -211,6 +212,7 @@ impl Canvas {
             preview,
             changes,
             detail,
+            map_tools,
         } = surface::ReviewViewport::new(&widget);
         let natural_sizes = render::NaturalSizes::new(files.len());
         let canvas = Rc::new(Self {
@@ -274,6 +276,7 @@ impl Canvas {
         let graph = behavior_graph::BehaviorGraph::new(
             &canvas,
             &detail,
+            &map_tools,
             [tools, flow_row, location],
             &import,
             &picker,
