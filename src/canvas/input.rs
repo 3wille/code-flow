@@ -300,7 +300,11 @@ impl Canvas {
     }
     pub fn navigate(self: &Rc<Self>, direction: &str) {
         if let Some(graph) = self.behavior() {
-            graph.navigate(self, direction);
+            match direction {
+                "up" | "down" => graph.navigate_step(self, direction == "down"),
+                "left" | "right" => graph.navigate(self, direction == "right"),
+                _ => {}
+            }
             return;
         }
         if self.zoom_in_flight() {

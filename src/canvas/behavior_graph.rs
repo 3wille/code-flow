@@ -28,7 +28,7 @@ pub(super) struct BehaviorGraph {
     pr_count: gtk::Label,
     changed_boxes: gtk::Button,
     evidence_section: RefCell<Option<gtk::Box>>,
-    box_keys: Vec<(&'static str, gtk::Button)>,
+    box_keys: Vec<(bool, gtk::Button)>,
     step_keys: Vec<(bool, gtk::Button)>,
     step_position: gtk::Label,
     navigation: RefCell<BoxNavigation>,
@@ -231,19 +231,17 @@ impl BehaviorGraph {
         let box_nav = gtk::Box::new(H, 2);
         map_tools.pack_end(&box_nav, false, false, 4);
         let mut box_keys = Vec::new();
-        for (key, dir, name) in [
-            ("← Back", "left", "Previous box"),
-            ("Next →", "right", "Next box"),
-            ("↓", "down", "Called box"),
-            ("↑", "up", "Caller box"),
+        for (key, forward, name) in [
+            ("← Back", false, "Previous box"),
+            ("Next →", true, "Next box"),
         ] {
             let button = nav_key(key, name);
             button.connect_clicked(glib::clone!(@weak c => move |_| {
-                if let Some(g) = c.behavior() { g.navigate(&c, dir); }
+                if let Some(g) = c.behavior() { g.navigate(&c, forward); }
                 Self::focus_map_after_pointer_selection(&c);
             }));
             box_nav.pack_start(&button, false, false, 0);
-            box_keys.push((dir, button));
+            box_keys.push((forward, button));
         }
         let step_position = label("Steps in box", "behavior-nav-label");
         c.changes
@@ -251,8 +249,7 @@ impl BehaviorGraph {
             .navigation
             .pack_start(&step_position, false, false, 4);
         let mut step_keys = Vec::new();
-        for (key, forward, name) in [("K ↑", false, "Previous step"), ("J ↓", true, "Next step")]
-        {
+        for (key, forward, name) in [("↑", false, "Previous step"), ("↓", true, "Next step")] {
             let button = nav_key(key, name);
             button.connect_clicked(glib::clone!(@weak c => move |_| {
                 if let Some(g) = c.behavior() {g.navigate_step(&c,forward);}
@@ -569,25 +566,16 @@ impl BehaviorGraph {
             _ => String::new(),
         };
         self.step_position.set_text(&position);
-        for (dir, b) in &self.box_keys {
-            let within_flow = self.neighbor(c, dir).is_some();
-            let across_flows = !within_flow
-                && matches!(*dir, "left" | "right")
-                && c.adjacent_flow(*dir == "right", true).is_some();
+        for (forward, b) in &self.box_keys {
+            let within_flow = self.neighbor(c, *forward).is_some();
+            let across_flows = !within_flow && c.adjacent_flow(*forward, true).is_some();
             b.set_sensitive(within_flow || across_flows);
-            match *dir {
-                "left" => b.set_tooltip_text(Some(if across_flows {
-                    "Previous flow (←)"
-                } else {
-                    "Previous box (←)"
-                })),
-                "right" => b.set_tooltip_text(Some(if across_flows {
-                    "Next flow (→)"
-                } else {
-                    "Next box (→)"
-                })),
-                _ => {}
-            }
+            b.set_tooltip_text(Some(match (*forward, across_flows) {
+                (true, true) => "Next flow (→)",
+                (true, false) => "Next box (→)",
+                (false, true) => "Previous flow (←)",
+                (false, false) => "Previous box (←)",
+            }));
         }
         for (forward, b) in &self.step_keys {
             b.set_sensitive(picked.is_some_and(|(a, len)| {
@@ -806,15 +794,7 @@ impl BehaviorGraph {
             .collect()
     }
 
-    fn neighbor(&self, c: &Canvas, direction: &str) -> Option<ReviewStop> {
-        if !matches!(direction, "left" | "right") {
-            let nav = self.navigation.borrow();
-            return self
-                .selected
-                .get()
-                .map_or(nav.first, |(n, _)| nav.neighbor(n, direction))
-                .map(ReviewStop::Box);
-        }
+    fn neighbor(&self, c: &Canvas, forward: bool) -> Option<ReviewStop> {
         let route = self.review_route(c);
         let current = self
             .selected
@@ -829,7 +809,7 @@ impl BehaviorGraph {
         let Some(current) = current.filter(|stop| route.contains(stop)) else {
             return route.first().copied();
         };
-        let (from, to) = if direction == "right" { (0, 1) } else { (1, 0) };
+        let (from, to) = if forward { (0, 1) } else { (1, 0) };
         route
             .windows(2)
             .find(|pair| pair[from] == current)
@@ -843,11 +823,11 @@ impl BehaviorGraph {
         }
     }
 
-    pub(super) fn navigate(&self, c: &Rc<Canvas>, direction: &str) {
-        if let Some(stop) = self.neighbor(c, direction) {
+    pub(super) fn navigate(&self, c: &Rc<Canvas>, forward: bool) {
+        if let Some(stop) = self.neighbor(c, forward) {
             self.open_review_stop(c, stop);
-        } else if matches!(direction, "left" | "right") {
-            self.cross_flow_boundary(c, direction == "right");
+        } else {
+            self.cross_flow_boundary(c, forward);
         }
     }
 

@@ -291,6 +291,24 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     .unwrap();
     assert!(!map_back.is_sensitive());
     view.grab_focus();
+    assert!(press(key::Down, ModifierType::empty()));
+    assert_eq!(action().text().as_str(), next);
+    assert!(press(key::Up, ModifierType::empty()));
+    assert_eq!(action().text().as_str(), first);
+    assert!(press(key::Up, ModifierType::empty()));
+    assert_eq!(action().text().as_str(), first);
+    let step_down = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+        button.tooltip_text().as_deref() == Some("Next step (↓)")
+    })
+    .unwrap();
+    assert!(step_down.is_sensitive());
+    step_down.clicked();
+    assert_eq!(action().text().as_str(), next);
+    assert!(highlighted(&diff(), "flow-current-step"));
+    assert!(!step_down.is_sensitive());
+    assert_flow_position("Flow 1 of 2");
+    wait_frame();
+    crate::widgets::capture_window(&app.window, &output.join("up-down-box-steps.png"));
     assert!(press(key::Right, ModifierType::empty()));
     assert_eq!(
         action().text().as_str(),
@@ -445,7 +463,7 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     assert!(card.allocated_width() >= 490);
     assert!(
         mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
-            button.tooltip_text().as_deref() == Some("Next step")
+            button.tooltip_text().as_deref() == Some("Next step (↓)")
         })
         .is_none()
     );
