@@ -483,6 +483,10 @@ fn map_and_code_keeps_the_action_with_its_diff() {
             == Some("Approve box: Show the discount hint")
     })
     .unwrap();
+    for _ in 0..3 {
+        map_next.clicked();
+    }
+    review_file(files[4]);
     map_approve.clicked();
     assert!(map_approve.is_active());
     assert_eq!(
@@ -490,6 +494,8 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         "Check which VAT type the document uses."
     );
     assert_progress("2 boxes left", "1/3", 1. / 3.);
+    wait_frame();
+    crate::widgets::capture_window(&app.window, &output.join("map-approval-advanced.png"));
     let viewed = mapped_widget(board.widget.upcast_ref(), &|b: &gtk::Button| {
         b.tooltip_text().as_deref() == Some("Mark all changes in this file as viewed")
     })

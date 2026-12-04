@@ -280,12 +280,10 @@ impl Canvas {
                     };
                     self.feedback
                         .show(message, complete, self.animations_enabled());
-                    if advance
-                        && self.graph_group.get() == group
-                        && self.behavior().and_then(|g| g.active_review_box()) == Some(node)
-                    {
-                        self.navigate("right");
-                        self.focus_map();
+                    if advance && self.graph_group.get() == group {
+                        if let Some(graph) = self.behavior() {
+                            graph.advance_after_box_approval(self, node);
+                        }
                     }
                 } else if changed {
                     self.feedback.clear();
