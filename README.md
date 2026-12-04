@@ -105,7 +105,7 @@ Code Flow uses the [flow-review ADR](ADR-001-flow-review.md) in two separate job
 
 The five-minute authoring limit applies to an individual phase, including its correction, not to all diagrams combined. Session logs in the system temporary directory under `code-flow-logs` record when each diagram becomes clickable and the per-message token counters Pi supplied (`input`, `output`, `cacheRead`, `cacheWrite`, `totalTokens`). Missing counters are unknown, not zero.
 
-Use **← / →** to move between boxes at the same level or follow a handoff. **↓** enters a called box and **↑** returns to its caller. Within a box, **J / K** inspect the next or previous step. You can also click a box heading or a specific step.
+Use **→** or **Next** to review the next box. The order goes down the current column first, then right on the same row, then checks the rows above. It finishes connected boxes before moving on to separate cards. **←** moves to the box on the left, **↓** enters a called box, and **↑** returns to its caller. Within a box, **J / K** inspect the next or previous step. You can also click a box heading or a specific step.
 
 When Flowgen identifies the statement behind a connection, its destination appears on that step with an outgoing arrow. Hover the step to trace all its connections, or hover a destination to trace just that route. Click the destination to jump to its box. A case can lead to several calls. Connections authored for a whole box keep their box-level arrows.
 
