@@ -58,6 +58,12 @@ enum ReviewStop {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum StepEdge {
+    First,
+    Last,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ConnectionFocus {
     Edge(usize),
     Step(usize, usize),
@@ -552,9 +558,7 @@ impl BehaviorGraph {
             area.queue_draw();
         }
         let target = self.selected.get();
-        let inspecting_step = self.inspector.widget.is_visible()
-            && !self.inspector.in_file_review()
-            && !self.inspector.showing_revision();
+        let inspecting_step = self.inspecting_step();
         let cards = self.cards.borrow();
         let picked = target.and_then(|(n, a)| cards.get(n).map(|card| (a, card.rows.len())));
         let single_step = inspecting_step && picked.is_some_and(|(_, len)| len == 1);
@@ -578,8 +582,17 @@ impl BehaviorGraph {
             }));
         }
         for (forward, b) in &self.step_keys {
-            b.set_sensitive(picked.is_some_and(|(a, len)| {
-                len > 0 && (!inspecting_step || if *forward { a + 1 < len } else { a > 0 })
+            let within_box = self.neighbor_step(*forward).is_some();
+            b.set_sensitive(
+                within_box
+                    || self.neighbor(c, *forward).is_some()
+                    || c.adjacent_flow(*forward, true).is_some(),
+            );
+            b.set_tooltip_text(Some(match (*forward, within_box) {
+                (true, true) => "Next step (↓)",
+                (false, true) => "Previous step (↑)",
+                (true, false) => "Next review item (↓)",
+                (false, false) => "Previous review item (↑)",
             }));
         }
         for (n, card) in cards.iter().enumerate() {
@@ -816,22 +829,39 @@ impl BehaviorGraph {
             .map(|pair| pair[to])
     }
 
-    fn open_review_stop(&self, c: &Rc<Canvas>, stop: ReviewStop) {
+    fn open_review_stop(&self, c: &Rc<Canvas>, stop: ReviewStop, edge: StepEdge) {
         match stop {
-            ReviewStop::Box(node) => self.select_box(c, node),
+            ReviewStop::Box(node) => match edge {
+                StepEdge::First => self.select_box(c, node),
+                StepEdge::Last => {
+                    let Some(last) = self
+                        .cards
+                        .borrow()
+                        .get(node)
+                        .and_then(|card| card.rows.len().checked_sub(1))
+                    else {
+                        return;
+                    };
+                    self.select(c, node, last, true);
+                }
+            },
             ReviewStop::File(file) => self.open_review_file(c, file),
         }
     }
 
     pub(super) fn navigate(&self, c: &Rc<Canvas>, forward: bool) {
+        self.navigate_review(c, forward, StepEdge::First);
+    }
+
+    fn navigate_review(&self, c: &Rc<Canvas>, forward: bool, edge: StepEdge) {
         if let Some(stop) = self.neighbor(c, forward) {
-            self.open_review_stop(c, stop);
+            self.open_review_stop(c, stop, edge);
         } else {
-            self.cross_flow_boundary(c, forward);
+            self.cross_flow_boundary(c, forward, edge);
         }
     }
 
-    fn cross_flow_boundary(&self, c: &Rc<Canvas>, forward: bool) {
+    fn cross_flow_boundary(&self, c: &Rc<Canvas>, forward: bool, edge: StepEdge) {
         let Some(group) = c.adjacent_flow(forward, true) else {
             return;
         };
@@ -842,36 +872,52 @@ impl BehaviorGraph {
         }
         let Some(graph) = c.behavior() else { return };
         if let Some(&last) = graph.review_route(c).last() {
-            graph.open_review_stop(c, last);
+            graph.open_review_stop(c, last, edge);
             if let ReviewStop::Box(node) = last {
                 c.after_layout(move |c| {
                     if let Some(graph) = c.behavior().filter(|g| {
                         c.graph_group.get() == group && g.active_review_box() == Some(node)
                     }) {
-                        graph.reveal(c, node);
+                        match edge {
+                            StepEdge::First => graph.reveal(c, node),
+                            StepEdge::Last => graph.reveal_selected_row(c),
+                        }
                     }
                 });
             }
         }
     }
 
-    pub(super) fn navigate_step(&self, c: &Rc<Canvas>, forward: bool) {
-        let Some((n, a)) = self.selected.get() else {
-            return;
-        };
-        let len = self.cards.borrow().get(n).map_or(0, |card| card.rows.len());
-        let step = if !self.inspector.widget.is_visible()
-            || self.inspector.in_file_review()
-            || self.inspector.showing_revision()
-        {
+    fn inspecting_step(&self) -> bool {
+        self.inspector.widget.is_visible()
+            && !self.inspector.in_file_review()
+            && !self.inspector.showing_revision()
+    }
+
+    fn neighbor_step(&self, forward: bool) -> Option<(usize, usize)> {
+        let (n, a) = self.selected.get()?;
+        let cards = self.cards.borrow();
+        let len = cards.get(n)?.rows.len();
+        let step = if !self.inspecting_step() {
             Some(a)
         } else if forward {
             (a + 1 < len).then_some(a + 1)
         } else {
             a.checked_sub(1)
         };
-        if let Some(step) = step {
+        step.map(|step| (n, step))
+    }
+
+    pub(super) fn navigate_step(&self, c: &Rc<Canvas>, forward: bool) {
+        if let Some((n, step)) = self.neighbor_step(forward) {
             self.select(c, n, step, true);
+        } else {
+            let edge = if forward {
+                StepEdge::First
+            } else {
+                StepEdge::Last
+            };
+            self.navigate_review(c, forward, edge);
         }
     }
 
