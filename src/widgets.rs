@@ -240,7 +240,7 @@ pub fn help(parent: &gtk::Window) -> gtk::Window {
                 ("←", "Go back along the same review path"),
                 (
                     "↓ / ↑ or J / K",
-                    "Inspect the next or previous step in the selected box",
+                    "Move through steps, then continue to the next or previous review item",
                 ),
                 (
                     "Space or V",

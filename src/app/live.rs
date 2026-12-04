@@ -291,6 +291,8 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     .unwrap();
     assert!(!map_back.is_sensitive());
     view.grab_focus();
+    assert!(press(key::Up, ModifierType::empty()));
+    assert_eq!(action().text().as_str(), first);
     assert!(press(key::Down, ModifierType::empty()));
     assert_eq!(action().text().as_str(), next);
     assert!(press(key::Up, ModifierType::empty()));
@@ -305,7 +307,19 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     step_down.clicked();
     assert_eq!(action().text().as_str(), next);
     assert!(highlighted(&diff(), "flow-current-step"));
-    assert!(!step_down.is_sensitive());
+    assert!(step_down.is_sensitive());
+    assert_eq!(
+        step_down.tooltip_text().as_deref(),
+        Some("Next review item (↓)")
+    );
+    step_down.clicked();
+    assert_eq!(
+        action().text().as_str(),
+        "Check which VAT type the document uses."
+    );
+    assert!(press(key::Up, ModifierType::empty()));
+    assert_eq!(action().text().as_str(), next);
+    assert!(highlighted(&diff(), "flow-current-step"));
     assert_flow_position("Flow 1 of 2");
     wait_frame();
     crate::widgets::capture_window(&app.window, &output.join("up-down-box-steps.png"));
@@ -344,7 +358,7 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     assert!(press(key::Right, ModifierType::empty()));
     review_file(files[5]);
     assert_eq!(map_next.tooltip_text().as_deref(), Some("Next flow (→)"));
-    assert!(press(key::Right, ModifierType::empty()));
+    assert!(press(key::Down, ModifierType::empty()));
     assert_flow_position("Flow 2 of 2");
     assert_eq!(action().text().as_str(), "Show the completed preview.");
     assert_eq!(
@@ -353,7 +367,7 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     );
     wait_frame();
     crate::widgets::capture_window(&app.window, &output.join("arrow-next-flow.png"));
-    assert!(press(key::Left, ModifierType::empty()));
+    assert!(press(key::Up, ModifierType::empty()));
     assert_flow_position("Flow 1 of 2");
     review_file(files[5]);
     map_next.clicked();
