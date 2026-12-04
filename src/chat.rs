@@ -1,6 +1,7 @@
 //! GTK sidebar panels. GitHub and Pi run on workers, and only the GTK thread
 //! touches widgets or changes which review is active.
 mod conversations;
+mod markdown;
 mod notes;
 mod review_edit;
 
@@ -91,7 +92,7 @@ struct Card {
 }
 
 impl Card {
-    fn new(list: &gtk::Box, user: bool, anchor: &str, text: &str) -> Self {
+    fn new(list: &gtk::Box, user: bool, anchor: &str, text: &str, context: &Value) -> Self {
         let widget = vbox(10);
         widget.set_margin(2);
         crate::theme::style(&widget, if user { "chat-user" } else { "chat-agent" });
@@ -109,7 +110,7 @@ impl Card {
         let content = vbox(10);
         widget.pack_start(&content, false, false, 0);
         list.pack_start(&widget, false, false, 0);
-        render_message(&content, text);
+        markdown::render(&content, text, context);
         widget.show_all();
         Self {
             widget,
@@ -153,69 +154,6 @@ fn runtime_text(info: &Value) -> String {
 
 fn copy_text(text: &str) {
     gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(&display_text(text));
-}
-
-fn render_message(body: &gtk::Box, text: &str) {
-    clear(body);
-    let mut language = None;
-    let mut chunk = String::new();
-    let mut blocks = Vec::new();
-    for line in text.split_inclusive('\n') {
-        if let Some(suffix) = line.trim_start().strip_prefix("```") {
-            if !chunk.is_empty() {
-                blocks.push((language.clone(), std::mem::take(&mut chunk)));
-            }
-            language = if language.is_none() {
-                Some(suffix.trim().to_owned())
-            } else {
-                None
-            };
-        } else {
-            chunk.push_str(line);
-        }
-    }
-    if !chunk.is_empty() {
-        blocks.push((language, chunk));
-    }
-    for (language, text) in blocks {
-        if let Some(language) = language {
-            let panel = vbox(6);
-            crate::theme::style(&panel, "chat-code");
-            let bar = hbox(8);
-            bar.pack_start(
-                &label(
-                    if language.is_empty() {
-                        "Code"
-                    } else {
-                        &language
-                    },
-                    &[],
-                ),
-                true,
-                true,
-                0,
-            );
-            let copy = button("Copy");
-            let value = text.clone();
-            copy.connect_clicked(move |_| copy_text(&value));
-            bar.pack_end(&copy, false, false, 0);
-            panel.pack_start(&bar, false, false, 0);
-            let code = label(text.trim_end_matches('\n'), &["code-text"]);
-            code.set_selectable(true);
-            panel.pack_start(&code, false, false, 0);
-            let wrap = scroll(&panel);
-            wrap.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
-            body.pack_start(&wrap, false, false, 0);
-        } else {
-            let para = label(text.trim(), &[]);
-            para.set_selectable(true);
-            para.set_line_wrap(true);
-            para.set_line_wrap_mode(pango::WrapMode::WordChar);
-            para.set_max_width_chars(44);
-            body.pack_start(&para, false, false, 0);
-        }
-    }
-    body.show_all();
 }
 
 struct Chat {
@@ -366,7 +304,13 @@ impl Chat {
                 .take(10)
                 .collect::<String>();
             let user = item["role"] == "user";
-            let mut card = Card::new(&self.messages, user, &anchor, str_field(item, "text"));
+            let mut card = Card::new(
+                &self.messages,
+                user,
+                &anchor,
+                str_field(item, "text"),
+                &item["context"],
+            );
             if !user {
                 card.runtime(&item["runtime"]);
             }
@@ -529,7 +473,7 @@ impl Chat {
         let weak = Rc::downgrade(self);
         let mut answer = String::new();
         let mut proposed_edit = None;
-        glib::timeout_add_local(Duration::from_millis(24), move || {
+        glib::timeout_add_local(Duration::from_millis(60), move || {
             let Some(obj) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
@@ -545,12 +489,18 @@ impl Chat {
                             .take(10)
                             .collect::<String>();
                         let path = context["file"].as_str().unwrap_or("overview");
-                        Card::new(&obj.messages, true, &format!("{head} · {path}"), &question);
+                        Card::new(
+                            &obj.messages,
+                            true,
+                            &format!("{head} · {path}"),
+                            &question,
+                            &context,
+                        );
                         obj.history
                             .borrow_mut()
                             .push(json!({"role":"user","text":question,"context":context}));
                         obj.reply
-                            .replace(Some(Card::new(&obj.messages, false, "", "")));
+                            .replace(Some(Card::new(&obj.messages, false, "", "", &context)));
                         obj.history
                             .borrow_mut()
                             .push(json!({"role":"assistant","text":"","context":context}));
@@ -602,13 +552,7 @@ impl Chat {
                 let was_at_bottom =
                     adjustment.value() + adjustment.page_size() >= adjustment.upper() - 40.;
                 if let Some(card) = obj.reply.borrow().as_ref() {
-                    if finished {
-                        // A finished live reply includes its final paragraph break.
-                        // History retains the model's original response text.
-                        render_message(&card.content, &format!("{answer}\n\n"));
-                    } else {
-                        render_message(&card.content, &answer);
-                    }
+                    markdown::render(&card.content, &answer, &context);
                 }
                 if let Some(row) = obj.history.borrow_mut().last_mut() {
                     row["text"] = json!(answer);

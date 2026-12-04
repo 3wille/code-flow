@@ -62,6 +62,12 @@ label.stat-files { color: @cf_text_dim; }
 .chat-agent { background-color: @cf_panel; border: 1px solid @cf_line; border-radius: 8px; padding: 12px; margin-right: 8px; }
 .chat-role { font-weight: bold; color: @cf_accent; font-size: 9pt; letter-spacing: 1px; }
 .chat-code { background-color: @cf_bg; border: 1px solid @cf_line; border-radius: 6px; padding: 10px; }
+.chat-prose { font-family: sans-serif; font-size: 13px; }
+.chat-prose.chat-heading { font-size: 15px; }
+.chat-quote { border-left: 2px solid @cf_line_strong; padding-left: 10px; }
+.chat-table { border: 1px solid @cf_line; }
+.chat-table-cell { padding: 5px 7px; border-bottom: 1px solid @cf_line; border-right: 1px solid @cf_line; }
+.chat-table-head { background-color: @cf_raised; font-weight: bold; }
 .code-text { font-size: 10pt; color: @cf_text; }
 
 .diff-card { border-color: @cf_line; }
