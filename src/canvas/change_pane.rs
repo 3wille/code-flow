@@ -21,8 +21,7 @@ pub(super) struct ChangePane {
     patch_lines: RefCell<HashMap<(usize, usize), i32>>,
     raw_lines: RefCell<HashMap<(usize, usize), i32>>,
     source_lines: RefCell<HashMap<(usize, bool, usize), i32>>,
-    temporary_source: Cell<Option<i32>>,
-    temporary_location: RefCell<Option<(String, bool, usize)>>,
+    context: RefCell<Vec<super::flow_patch::ContextBlock>>,
 }
 
 impl ChangePane {
@@ -180,8 +179,7 @@ impl ChangePane {
             patch_lines: RefCell::default(),
             raw_lines: RefCell::default(),
             source_lines: RefCell::default(),
-            temporary_source: Cell::new(None),
-            temporary_location: RefCell::default(),
+            context: RefCell::default(),
         }
     }
 
@@ -239,13 +237,9 @@ impl ChangePane {
             })
             .flatten();
         let patch = FlowPatch::build(&c.files, flow, group);
-        let content_end = self
-            .temporary_source
-            .get()
-            .map_or_else(|| buffer.end_iter(), |row| buffer.iter_at_line(row));
         if same_group
             && buffer
-                .text(&buffer.start_iter(), &content_end, true)
+                .text(&buffer.start_iter(), &buffer.end_iter(), true)
                 .is_some_and(|displayed| displayed.as_str() == patch.content)
         {
             drop(file_lines);
@@ -253,8 +247,6 @@ impl ChangePane {
             return;
         }
         widgets::clear(&self.files);
-        self.temporary_source.set(None);
-        self.temporary_location.take();
         for entry in &patch.files {
             let path = &c.files[entry.file].path;
             let name = path.rsplit('/').next().unwrap_or(path);
@@ -264,6 +256,7 @@ impl ChangePane {
         self.patch_lines.replace(patch.patch_lines);
         self.raw_lines.replace(patch.raw_lines);
         self.source_lines.replace(patch.source_lines);
+        self.context.replace(patch.context);
         let content = patch.content;
         let spans = patch.spans;
         self.files.show_all();
@@ -293,7 +286,11 @@ impl ChangePane {
             .filter(|(_, row)| **row <= first)
             .max_by_key(|(_, row)| **row)?;
         if files.values().any(|&row| row > heading && row <= last)
-            || self.temporary_source.get().is_some_and(|row| row <= last)
+            || self
+                .context
+                .borrow()
+                .iter()
+                .any(|block| first < block.rows.end && last >= block.rows.start)
         {
             return None;
         }
@@ -423,10 +420,6 @@ impl ChangePane {
         for tag in ["flow-current-step", "flow-current-excerpt"] {
             buffer.remove_tag_by_name(tag, &buffer.start_iter(), &buffer.end_iter());
         }
-        if let Some(row) = self.temporary_source.take() {
-            buffer.delete(&mut buffer.iter_at_line(row), &mut buffer.end_iter());
-        }
-        self.temporary_location.take();
     }
 
     pub fn apply_font(&self, text: &gtk::TextView) {
@@ -448,42 +441,30 @@ impl ChangePane {
         };
         let buffer = self.text.buffer().unwrap();
         self.clear_step_highlight();
-        let file = c
-            .files
-            .iter()
-            .position(|file| file.path == node.file || file.old_path == node.file);
+        let file = c.paths.get(&node.file).copied().or_else(|| {
+            (anchor.side == "base")
+                .then(|| c.files.iter().position(|file| file.old_path == node.file))
+                .flatten()
+        });
         let row = file.and_then(|file| {
             self.source_lines
                 .borrow()
                 .get(&(file, anchor.side == "base", anchor.line))
                 .copied()
         });
-        let row = row.unwrap_or_else(|| {
-            let row = buffer.end_iter().line();
-            let source = anchor
-                .source
-                .as_deref()
-                .unwrap_or("Source is outside the changes shown in this flow.");
-            let text = format!("{} · line {}\n{}", node.file, anchor.line, source);
-            buffer.insert(&mut buffer.end_iter(), &widgets::display_text(&text));
-            self.temporary_source.set(Some(row));
-            self.temporary_location.replace(Some((
-                node.file.clone(),
-                anchor.side == "base",
-                anchor.line,
-            )));
-            row + 1
+        let row = row.or_else(|| {
+            self.context
+                .borrow()
+                .iter()
+                .find_map(|block| block.row(&node.file, anchor.side == "base", anchor.line))
         });
+        let Some(row) = row else { return };
         let start = buffer.iter_at_line(row);
         let mut end = start;
         end.forward_to_line_end();
         self.highlight_row(row, "flow-current-step");
         let line = buffer.text(&start, &end, true).unwrap_or_default();
-        let code = if self.temporary_source.get().is_none() {
-            line.get(1..).unwrap_or_default()
-        } else {
-            line.as_str()
-        };
+        let code = line.get(1..).unwrap_or_default();
         let column = line.len() - code.trim_start().len();
         let mut focus = start;
         if !code.trim().is_empty() {
@@ -514,31 +495,30 @@ impl ChangePane {
         at: &gtk::TextIter,
     ) -> Option<super::definition_view::SourceLocation> {
         let row = at.line();
-        let (path, line, prefix) = if self
-            .temporary_source
-            .get()
-            .is_some_and(|start| row == start + 1)
-        {
-            let location = self.temporary_location.borrow();
-            let (path, base, line) = location.as_ref()?;
-            if *base {
-                return None;
-            }
-            (path.clone(), *line, 0)
-        } else {
-            let (&(file, _, line), _) = self
-                .source_lines
-                .borrow()
-                .iter()
-                .find(|(&(_, base, _), &visible)| !base && visible == row)?;
-            (c.files[file].path.clone(), line, 1)
-        };
+        let context = self.context.borrow();
+        let (path, line) =
+            if let Some(block) = context.iter().find(|block| block.rows.contains(&row)) {
+                if block.base {
+                    return None;
+                }
+                (
+                    block.path.clone(),
+                    block.first + (row - block.rows.start) as usize,
+                )
+            } else {
+                let (&(file, _, line), _) = self
+                    .source_lines
+                    .borrow()
+                    .iter()
+                    .find(|(&(_, base, _), &visible)| !base && visible == row)?;
+                (c.files[file].path.clone(), line)
+            };
         super::diff_syntax::Language::from_path(&path)?;
-        if at.line_offset() < prefix {
+        if at.line_offset() < 1 {
             return None;
         }
         let buffer = self.text.buffer()?;
-        let start = buffer.iter_at_line_offset(row, prefix);
+        let start = buffer.iter_at_line_offset(row, 1);
         let before = buffer.text(&start, at, true)?;
         let column = before.encode_utf16().count() + 1;
         Some(super::definition_view::SourceLocation { path, line, column })

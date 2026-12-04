@@ -92,7 +92,13 @@ The review build checks for local changes and in-progress Git operations before 
 
 Enter the PR number. **Review by flow** is the first, blue action on the PR overview. Press Enter to open it, or choose **Open diff map** for the folder view. With **Use Pi** selected, Code Flow asks your configured Pi provider, model and thinking level to trace the pinned comparison in the separate review clone. The result uses Flowgen's diagram structure. A short sentence above each box explains the operation’s role in the flow. Inside the box, each statement links to its source line. The app verifies each statement against the Git revision before saving the review. Opening the same comparison reuses it. A new PR head gets a new diagram. To export it, run `code-flow --pi-pr-flows PR_NUMBER`.
 
-Press **Ctrl + Right** for the next flow and **Ctrl + Left** for the previous one. Start at the upper left of each diagram. Follow the main sequence to the right and calls down into their implementations. Click a statement to open its snippet. The arrows show which data, condition or result crosses between operations. A statement can also show unchanged source for context. Use the detail pane’s picker to inspect an attached test, contract or translation.
+Press **Ctrl + Right** for the next flow and **Ctrl + Left** for the previous one.
+Start at the upper left of each diagram.
+Follow the main sequence to the right and calls down into their implementations.
+Click a statement to highlight its source line in the code pane.
+If the line falls outside a diff hunk, it appears in the same file section with nearby lines from the pinned revision when available.
+The arrows show which data, condition or result crosses between operations.
+Use the detail pane’s picker to inspect an attached test, contract or translation.
 
 Pi checks the proposed flows against the changed entry points before tracing them. In a ready diagram, each box groups statements in a function. **Other changes** jumps to file cards on the map for the remaining changed lines, including tests and translations. Select a hunk on a card to open its diff with context. The sidebar counts both lines anchored at diagram steps and all changed lines assigned to the flow. **Changes in this flow** shows the complete Git hunks for that behavior. Select a filename to jump to its patch. For example, when two parts of the UI use different keys in the same translation file, each flow shows the hunk for its own keys. A shared hunk can appear in both. The PR totals count it once.
 

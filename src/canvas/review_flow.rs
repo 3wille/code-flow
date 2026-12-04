@@ -1,8 +1,11 @@
-use super::{box_review::BoxReview, Canvas, FilePatch, PatchText};
+use super::{
+    box_review::{BoxReview, Documents},
+    Canvas, FilePatch, PatchText,
+};
 use gtk::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 pub(super) fn legend() -> gtk::Box {
@@ -343,8 +346,12 @@ fn flow_grid(steps: &[Step]) -> Result<Vec<(usize, usize)>, String> {
     Ok(cells)
 }
 
+/// Source lines not already displayed in a group's diff, keyed by the authored path and side.
+pub(super) type PinnedContext = HashMap<(String, bool), BTreeMap<usize, String>>;
+
 pub(super) struct ReviewFlow {
     pub changes: super::flow_changes::ChangeIndex,
+    pub context: Vec<PinnedContext>,
     pub titles: Vec<String>,
     pub descriptions: Vec<Option<String>>,
     pub file_roles: HashMap<String, String>,
@@ -377,18 +384,23 @@ impl ReviewFlow {
         patches: &[PatchText],
     ) -> Result<Self, String> {
         let mut flow = Self::parse(bytes, merge, head, paths)?;
-        flow.box_reviews = BoxReview::for_flows(
-            &flow.graphs,
-            &flow.titles,
-            files,
-            patches,
-            paths,
-            merge,
-            head,
-        );
+        let docs = Documents::load(&flow.graphs, files, paths, merge, head);
+        flow.box_reviews = BoxReview::for_flows(&flow, &docs, files, patches, paths, merge, head);
         // Runtime translation links must not change previously saved box approvals.
         flow.changes =
             super::flow_changes::ChangeIndex::load(&mut flow, merge, head, paths, files, patches);
+        for (group, graph) in flow.graphs.iter().enumerate() {
+            if let Some(graph) = graph {
+                flow.context[group] = docs.context(
+                    graph,
+                    &flow.changes.groups[group],
+                    paths,
+                    files,
+                    merge,
+                    head,
+                );
+            }
+        }
         Ok(flow)
     }
 
@@ -472,6 +484,7 @@ impl ReviewFlow {
         }
         Ok(Self {
             changes: Default::default(),
+            context: graphs.iter().map(|_| HashMap::new()).collect(),
             file_roles: bundle
                 .file_roles
                 .into_iter()

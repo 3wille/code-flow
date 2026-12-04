@@ -1,12 +1,13 @@
 use super::{
     behavior_inspector::BehaviorInspector,
     progress::fingerprint,
-    review_flow::{Graph, GraphNode},
+    review_flow::{Graph, GraphNode, ReviewFlow},
     FilePatch, PatchText,
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 mod identity;
+pub(super) use identity::Documents;
 
 pub(super) struct BoxReview {
     pub key: String,
@@ -23,18 +24,17 @@ pub(super) struct BoxReview {
 
 impl BoxReview {
     pub(super) fn for_flows(
-        graphs: &[Option<Graph>],
-        titles: &[String],
+        flow: &ReviewFlow,
+        pinned: &Documents,
         files: &[FilePatch],
         patches: &[PatchText],
         paths: &HashMap<String, usize>,
         merge: &str,
         head: &str,
     ) -> Vec<Vec<Self>> {
-        let pinned = identity::load_sources(graphs, files, paths, merge, head);
-        graphs
+        flow.graphs
             .iter()
-            .zip(titles)
+            .zip(&flow.titles)
             .enumerate()
             .map(|(index, (graph, title))| {
                 let Some(graph) = graph else {
@@ -46,7 +46,7 @@ impl BoxReview {
                     .iter()
                     .map(|node| Self::new(&key, node, files, patches, paths))
                     .collect();
-                identity::identify(graph, &mut boxes, &pinned, files, patches, merge, head);
+                identity::identify(graph, &mut boxes, pinned, files, patches, merge, head);
                 boxes
             })
             .collect()
