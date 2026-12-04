@@ -227,8 +227,9 @@ pub fn help(parent: &gtk::Window) -> gtk::Window {
                     "Select the nearest file card in that direction and center it",
                 ),
                 ("Shift + ↑ ↓ ← →", "Scroll the map in that direction"),
-                ("V", "Toggle Viewed on the selected file card"),
-                ("Ctrl + F", "Search inside the diffs"),
+                ("Space or V", "Toggle Viewed on the selected file card"),
+                ("Ctrl/Cmd + F", "Search inside the diffs"),
+                ("Ctrl/Cmd + click a symbol", "Open its JavaScript or TypeScript definition"),
             ],
         ),
         (
@@ -244,19 +245,22 @@ pub fn help(parent: &gtk::Window) -> gtk::Window {
                     "J / K",
                     "Inspect the next or previous step in the selected box",
                 ),
-                ("Space", "Approve the selected box or undo its approval"),
                 (
-                    "V",
-                    "Approve the current file changes or selected file blocks",
+                    "Space or V",
+                    "Approve or undo box approval, or approve selected file changes",
                 ),
             ],
         ),
         (
             "Zoom and pan",
             &[
-                ("Ctrl + scroll, + / −", "Zoom in and out"),
+                ("Ctrl/Cmd + scroll", "Zoom in and out"),
                 ("Two-finger scroll, middle-drag", "Pan the map"),
-                ("Ctrl + double-click", "Zoom in and center that card"),
+                ("Double-click a box or file title", "Zoom in and center it"),
+                (
+                    "Ctrl + double-click in a file card’s diff",
+                    "Zoom in and center that file",
+                ),
                 (
                     "Fit all",
                     "Zoom out to see every card and what is still unviewed",
@@ -277,7 +281,7 @@ pub fn help(parent: &gtk::Window) -> gtk::Window {
             "Anywhere",
             &[
                 (
-                    "Ctrl + B, Sidebar",
+                    "Ctrl/Cmd + B",
                     "Hide or show the sidebar (chat, files, notes) for more room",
                 ),
                 ("?", "Show this help again"),

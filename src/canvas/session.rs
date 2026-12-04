@@ -176,39 +176,13 @@ impl Canvas {
     pub fn on_viewed_changed(&self, callback: impl Fn() + 'static) {
         self.changed.replace(Some(Box::new(callback)));
     }
-    fn review_target(&self) -> ReviewTarget {
+    pub fn toggle_viewed(self: &Rc<Self>) {
         let graph = self.behavior();
-        ReviewTarget::resolve(
+        let target = ReviewTarget::resolve(
             self.has_evidence_selection(),
             self.has_evidence_focus(),
             graph.map(|graph| graph.active_review_box()),
-        )
-    }
-
-    pub fn toggle_box_approval(&self) -> bool {
-        let ReviewTarget::FlowBox(node) = self.review_target() else {
-            return false;
-        };
-        self.set_box_approved(node, !self.box_approved(node));
-        true
-    }
-
-    pub fn toggle_file_approval(self: &Rc<Self>) -> bool {
-        let target = self.review_target();
-        if matches!(target, ReviewTarget::FlowBox(_) | ReviewTarget::NoTarget)
-            || (target == ReviewTarget::FolderFile && self.active_file().is_none())
-        {
-            return false;
-        }
-        self.apply_review_action(target);
-        true
-    }
-
-    pub fn toggle_viewed(self: &Rc<Self>) {
-        self.apply_review_action(self.review_target());
-    }
-
-    fn apply_review_action(self: &Rc<Self>, target: ReviewTarget) {
+        );
         match target {
             ReviewTarget::EvidenceSelection => {
                 self.approve_evidence_selection();

@@ -399,6 +399,20 @@ impl App {
         if typing || mods.intersects(command | ModifierType::MOD1_MASK) {
             return false;
         }
+        if keyval == key::space {
+            let control_focused = focus.as_ref().is_some_and(|widget| {
+                widget.is_ancestor(&self.notebook)
+                    || widget == self.notebook.upcast_ref::<gtk::Widget>()
+                    || widget.is::<gtk::Button>()
+                    || widget.is::<gtk::ComboBox>()
+                    || widget.is::<gtk::Switch>()
+                    || widget.is::<gtk::Range>()
+                    || widget.is::<gtk::ListBoxRow>()
+            });
+            if control_focused || !(mods & gtk::accelerator_get_default_mod_mask()).is_empty() {
+                return false;
+            }
+        }
         let dir = match keyval {
             key::Up => "up",
             key::Down => "down",
@@ -408,21 +422,15 @@ impl App {
                 board.navigate_step(matches!(keyval, key::j | key::J));
                 return true;
             }
-            key::space
-                if mods & gtk::accelerator_get_default_mod_mask() == ModifierType::empty() =>
+            key::space | key::v | key::V
+                if board.shows_box_graph()
+                    || board.active_file().is_some()
+                    || board.has_evidence_selection()
+                    || board.has_evidence_focus() =>
             {
-                let control_focused = focus.as_ref().is_some_and(|widget| {
-                    widget.is_ancestor(&self.notebook)
-                        || widget == self.notebook.upcast_ref::<gtk::Widget>()
-                        || widget.is::<gtk::Button>()
-                        || widget.is::<gtk::ComboBox>()
-                        || widget.is::<gtk::Switch>()
-                        || widget.is::<gtk::Range>()
-                        || widget.is::<gtk::ListBoxRow>()
-                });
-                return !control_focused && board.toggle_box_approval();
+                board.toggle_viewed();
+                return true;
             }
-            key::v | key::V => return board.toggle_file_approval(),
             _ => return false,
         };
         if mods.contains(ModifierType::SHIFT_MASK) {

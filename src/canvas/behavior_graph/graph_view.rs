@@ -2,12 +2,25 @@
 use super::*;
 
 impl BehaviorGraph {
+    fn bind_box_zoom(c: &Rc<Canvas>, button: &gtk::Button, node: usize, step: usize) {
+        button.connect_button_press_event(
+            glib::clone!(@weak c => @default-return glib::Propagation::Proceed, move |_, event| {
+                if super::super::input::item_double_click(event) {
+                    if let Some(g) = c.behavior() {
+                        g.zoom_to_box(&c, node, step);
+                        return glib::Propagation::Stop;
+                    }
+                }
+                glib::Propagation::Proceed
+            }),
+        );
+    }
+
     pub(super) fn focus_map_after_pointer_selection(c: &Canvas) {
         if gtk::current_event()
             .is_some_and(|event| event.event_type() == gdk::EventType::ButtonRelease)
         {
-            c.scroll.set_can_focus(true);
-            c.scroll.grab_focus();
+            c.focus_map();
         }
     }
 
@@ -40,6 +53,7 @@ impl BehaviorGraph {
             if let Some(g) = c.behavior() {g.select(&c,index,0,true);}
             Self::focus_map_after_pointer_selection(&c);
         }));
+        Self::bind_box_zoom(c, &select, index, 0);
         let top = gtk::Box::new(H, px(6.));
         select.add(&top);
         title_row.pack_start(&select, true, true, 0);
@@ -86,7 +100,7 @@ impl BehaviorGraph {
         let approved = gtk::CheckButton::new();
         theme::style(&approved, "behavior-approve");
         approved.set_tooltip_text(Some(
-            "Approve this box and the changes covered by its steps (Space)",
+            "Approve this box and the changes covered by its steps (Space or V)",
         ));
         if let Some(a) = approved.accessible() {
             a.set_name(&format!("Approve box: {}", node.title));
@@ -131,6 +145,7 @@ impl BehaviorGraph {
                 if let Some(g)=c.behavior() {g.select(&c,index,a,false);}
                 Self::focus_map_after_pointer_selection(&c);
             }));
+            Self::bind_box_zoom(c, &b, index, a);
             let mut outgoing = graph
                 .edges
                 .iter()

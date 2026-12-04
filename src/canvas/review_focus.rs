@@ -100,15 +100,16 @@ impl ReviewFocus {
             &self.title,
             node.map_or("Changes in this flow", |node| &node.title),
         );
-        set_label(
-            &self.action,
-            anchor
-                .map(|anchor| anchor.show.as_str())
-                .or_else(|| file.map(|_| "Review changes in this file."))
-                .or_else(|| node.map(|node| node.title.as_str()))
-                .unwrap_or("Select a step to review its code."),
-        );
-        let summary = node.map_or("", |node| node.summary.as_str());
+        let action = anchor
+            .map(|anchor| anchor.show.as_str())
+            .or_else(|| file.map(|_| "Review changes in this file."))
+            .or_else(|| node.map(|node| node.title.as_str()))
+            .unwrap_or("Select a step to review its code.");
+        set_label(&self.action, action);
+        let summary = node
+            .map(|node| node.summary.as_str())
+            .filter(|summary| summary.trim() != action.trim())
+            .unwrap_or_default();
         set_label(&self.context, summary);
         self.context
             .set_tooltip_text((!summary.is_empty()).then_some(summary));
@@ -137,9 +138,9 @@ impl ReviewFocus {
         });
         self.approve.set_tooltip_text(Some(
             if active.is_some() && !selected_files && !c.has_evidence_focus() {
-                "Approve this box or undo approval (Space)"
+                "Approve this box or undo approval (Space or V)"
             } else {
-                "Approve the current changes (V)"
+                "Approve the current changes (Space or V)"
             },
         ));
         self.approve

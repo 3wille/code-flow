@@ -63,7 +63,7 @@ impl MapToolbar {
         tools.pack_start(&info, false, false, 0);
         let count = gtk::Label::new(None);
         tools.pack_start(&count, false, false, 8);
-        let hint="Middle-drag to pan · Pinch or Ctrl + wheel to zoom · Ctrl + double-click a card to center it · Hover filename for full path";
+        let hint="Middle-drag to pan · Pinch or Ctrl + wheel to zoom · Double-click a file title to zoom and center";
         let help = gtk::Label::new(Some(hint));
         help.set_ellipsize(pango::EllipsizeMode::End);
         help.set_max_width_chars(24);
@@ -159,7 +159,8 @@ impl MapToolbar {
             labels.pack_start(label, false, false, 0);
         }
         location.pack_start(&labels, true, true, 0);
-        let sticky = gtk::CheckButton::with_label("Viewed (V)");
+        let sticky = gtk::CheckButton::with_label("Viewed");
+        sticky.set_tooltip_text(Some("Toggle Viewed on the selected file (Space or V)"));
         let open_button = gtk::Button::with_label("Open in Zed");
         let clear_button = gtk::Button::with_label("Clear selection");
         sticky.set_sensitive(false);

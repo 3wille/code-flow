@@ -40,6 +40,18 @@ fn highlighted(view: &gtk::TextView, name: &str) -> bool {
     line.has_tag(&tag)
 }
 
+fn double_click(widget: &impl IsA<gtk::Widget>) {
+    use glib::translate::{ToGlibPtr, ToGlibPtrMut};
+
+    let mut event = gdk::Event::new(gdk::EventType::DoubleButtonPress);
+    unsafe {
+        let raw: *mut gdk::ffi::GdkEvent = event.to_glib_none_mut().0;
+        (*raw).button.button = 1;
+        (*raw).button.window = widget.window().unwrap().to_glib_full();
+    }
+    assert!(widget.emit_by_name::<bool>("button-press-event", &[&event]));
+}
+
 #[test]
 #[ignore = "requires a visible GTK desktop and a capture directory"]
 fn map_and_code_keeps_the_action_with_its_diff() {
@@ -167,7 +179,7 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     .unwrap();
     assert_eq!(
         approve.tooltip_text().as_deref(),
-        Some("Approve this box or undo approval (Space)")
+        Some("Approve this box or undo approval (Space or V)")
     );
     let press = |key: gdk::keys::Key, modifiers: ModifierType| {
         use glib::translate::{IntoGlib, ToGlibPtr};
@@ -187,14 +199,13 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     approve.grab_focus();
     assert!(!press(key::space, ModifierType::empty()));
     view.grab_focus();
-    assert!(!press(key::v, ModifierType::empty()));
     assert!(!press(key::space, ModifierType::SHIFT_MASK));
     assert_eq!(approve.label().as_deref(), Some("Approve box"));
     assert!(press(key::space, ModifierType::empty()));
     assert_eq!(approve.label().as_deref(), Some("✓ Box approved"));
     wait_frame();
     crate::widgets::capture_window(&app.window, &output.join("box-approved-with-space.png"));
-    assert!(press(key::space, ModifierType::empty()));
+    assert!(press(key::v, ModifierType::empty()));
     assert_eq!(approve.label().as_deref(), Some("Approve box"));
     approve.clicked();
     assert_eq!(approve.label().as_deref(), Some("✓ Box approved"));
@@ -209,6 +220,83 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     };
     viewed.clicked();
     assert_eq!(viewed.label().as_deref(), Some(expected));
+
+    app.toggle_sidebar();
+    wait_frame();
+    let single_step = || {
+        mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+            button.accessible().and_then(|item| item.name()).as_deref()
+                == Some("Check which VAT type the document uses.")
+        })
+        .unwrap()
+    };
+    double_click(&single_step());
+    wait_frame();
+    assert_eq!(
+        action().text().as_str(),
+        "Check which VAT type the document uses."
+    );
+    assert!(highlighted(&diff(), "flow-current-step"));
+    let step = single_step();
+    assert!(!step.style_context().has_class("behavior-selected"));
+    let card = step.parent().unwrap();
+    assert!(card.style_context().has_class("behavior-current-box"));
+    assert!(card.allocated_width() >= 490);
+    assert!(
+        mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+            button.tooltip_text().as_deref() == Some("Next step")
+        })
+        .is_none()
+    );
+    crate::widgets::capture_window(&app.window, &output.join("one-step-box-zoomed.png"));
+
+    let folders = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+        button.label().as_deref() == Some("Back to folders")
+    })
+    .unwrap();
+    folders.clicked();
+    until("folder map", 10, || !board.shows_flow());
+    board.set_zoom(0.75);
+    wait_frame();
+    let file_title = || {
+        mapped_widget(board.widget.upcast_ref(), &|title: &gtk::EventBox| {
+            title
+                .child()
+                .and_downcast::<gtk::Label>()
+                .is_some_and(|label| label.text().ends_with("generatePdfBlocks.ts"))
+        })
+        .unwrap()
+    };
+    double_click(&file_title());
+    until("file zoom settled", 8, || {
+        mapped_widget(board.widget.upcast_ref(), &|label: &gtk::Label| {
+            label.text().starts_with("125% · Green")
+        })
+        .is_some()
+    });
+    wait_frame();
+    assert_eq!(
+        board.active_file().unwrap().path,
+        "pdf/generatePdfBlocks.ts"
+    );
+    crate::widgets::capture_window(&app.window, &output.join("file-card-zoomed.png"));
+    let file_viewed = || {
+        mapped_widget(
+            &file_title().parent().unwrap(),
+            &|button: &gtk::CheckButton| button.label().as_deref() == Some("Viewed"),
+        )
+        .unwrap()
+        .is_active()
+    };
+    board.scroll.grab_focus();
+    assert!(!file_viewed());
+    assert!(press(key::space, ModifierType::empty()));
+    wait_frame();
+    assert!(file_viewed());
+    double_click(&file_title());
+    assert!(press(key::v, ModifierType::empty()));
+    wait_frame();
+    assert!(!file_viewed());
 }
 
 #[test]

@@ -539,6 +539,9 @@ impl BehaviorGraph {
             && !self.inspector.showing_revision();
         let cards = self.cards.borrow();
         let picked = target.and_then(|(n, a)| cards.get(n).map(|card| (a, card.rows.len())));
+        let single_step = inspecting_step && picked.is_some_and(|(_, len)| len == 1);
+        c.changes.focus.navigation.set_no_show_all(single_step);
+        c.changes.focus.navigation.set_visible(!single_step);
         let position = match picked {
             Some((a, len)) if inspecting_step => format!("{} / {len}", a + 1),
             _ => String::new(),
@@ -565,7 +568,7 @@ impl BehaviorGraph {
             }
             for (a, row) in card.rows.iter().enumerate() {
                 let ctx = row.style_context();
-                if inspecting_step && target == Some((n, a)) {
+                if inspecting_step && card.rows.len() > 1 && target == Some((n, a)) {
                     ctx.add_class("behavior-selected")
                 } else {
                     ctx.remove_class("behavior-selected")
@@ -788,6 +791,28 @@ impl BehaviorGraph {
             .unwrap_or((0., 0.));
         c.render();
         c.after_layout(move |c| c.pan_to(point));
+    }
+
+    fn zoom_to_box(&self, c: &Rc<Canvas>, node: usize, step: usize) {
+        let group = c.graph_group.get();
+        c.invalidate_camera_restore();
+        self.select(c, node, step, false);
+        let zoom = c.zoom.get().max(super::input::ITEM_FOCUS_ZOOM);
+        if zoom > c.zoom.get() {
+            c.zoom.set(zoom);
+            c.render();
+        }
+        c.focus_map();
+        c.after_layout(move |c| {
+            if c.graph_group.get() == group {
+                if let Some(card) = c
+                    .behavior()
+                    .and_then(|g| g.cards.borrow().get(node).map(|card| card.rect))
+                {
+                    c.center_rect(card);
+                }
+            }
+        });
     }
 }
 
