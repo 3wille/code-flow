@@ -74,6 +74,7 @@ pub struct Canvas {
     pub scroll: gtk::ScrolledWindow,
     board: RefCell<gtk::Layout>,
     preview: gtk::DrawingArea,
+    feedback: review_widgets::ReviewFeedback,
     zoom_animation: zoom::ZoomAnimation,
     spec: gtk::ToggleButton,
     info: gtk::Label,
@@ -215,6 +216,7 @@ impl Canvas {
             changes,
             detail,
             map_tools,
+            feedback,
         } = surface::ReviewViewport::new(&widget);
         let natural_sizes = render::NaturalSizes::new(files.len());
         let canvas = Rc::new(Self {
@@ -223,6 +225,7 @@ impl Canvas {
             scroll,
             board: RefCell::new(board),
             preview,
+            feedback,
             zoom_animation: zoom::ZoomAnimation::default(),
             spec,
             info,

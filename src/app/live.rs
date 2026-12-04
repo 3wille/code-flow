@@ -156,6 +156,18 @@ fn map_and_code_keeps_the_action_with_its_diff() {
             fraction == 1.
         );
     };
+    let feedback = |message: &str| {
+        mapped_widget(board.widget.upcast_ref(), &|label: &gtk::Label| {
+            label.style_context().has_class("review-feedback") && label.text().as_str() == message
+        })
+        .and_then(|label| label.parent().and_downcast::<gtk::Revealer>())
+    };
+    let next_box = || {
+        mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+            button.label().as_deref() == Some("Next box →")
+        })
+    };
+    assert!(next_box().is_none());
     assert_progress("3 boxes left", "0/3", 0.);
     let action = || {
         mapped_widget(board.widget.upcast_ref(), &|label: &gtk::Label| {
@@ -230,7 +242,21 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     assert_eq!(approve.label().as_deref(), Some("✓ Box approved"));
     assert_progress("2 boxes left", "1/3", 1. / 3.);
     wait_frame();
+    assert!(feedback("✓ Box checked off").unwrap().reveals_child());
     crate::widgets::capture_window(&app.window, &output.join("box-approved-with-space.png"));
+    next_box().unwrap().clicked();
+    assert_eq!(
+        action().text().as_str(),
+        "Check which VAT type the document uses."
+    );
+    assert!(next_box().is_none());
+    let original = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+        button.accessible().and_then(|item| item.name()).as_deref()
+            == Some("Select box: Show the discount hint")
+    })
+    .unwrap();
+    original.clicked();
+    view.grab_focus();
     assert!(press(key::v, ModifierType::empty()));
     assert_eq!(approve.label().as_deref(), Some("Approve box"));
     assert_progress("3 boxes left", "0/3", 0.);
@@ -292,7 +318,11 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         newly_approved.push(button);
     }
     assert_progress("✓ All boxes reviewed", "3/3", 1.);
+    assert!(next_box().is_none());
     wait_frame();
+    assert!(feedback("✦ All boxes checked off!")
+        .unwrap()
+        .reveals_child());
     crate::widgets::capture_window(&app.window, &output.join("flow-reviewed.png"));
     for button in newly_approved {
         button.set_active(false);
@@ -338,9 +368,18 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     };
     board.scroll.grab_focus();
     assert!(!file_viewed());
+    let settings = board.widget.settings().unwrap();
+    let animations = settings.is_gtk_enable_animations();
+    settings.set_gtk_enable_animations(false);
     assert!(press(key::space, ModifierType::empty()));
     wait_frame();
     assert!(file_viewed());
+    let toast = feedback("✓ File checked off").unwrap();
+    assert!(toast.reveals_child());
+    assert_eq!(toast.transition_duration(), 0);
+    crate::widgets::capture_window(&app.window, &output.join("file-reviewed.png"));
+    until("confirmation dismisses itself", 4, || !toast.reveals_child());
+    settings.set_gtk_enable_animations(animations);
     double_click(&file_title());
     assert!(press(key::v, ModifierType::empty()));
     wait_frame();

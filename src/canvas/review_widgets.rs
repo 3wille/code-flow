@@ -1,6 +1,75 @@
 //! Shared controls for reviewing diagram boxes and file changes.
 use crate::{theme, widgets};
 use gtk::prelude::*;
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+pub(super) struct ReviewFeedback {
+    widget: gtk::Revealer,
+    text: gtk::Label,
+    dismiss: Rc<RefCell<Option<glib::SourceId>>>,
+}
+
+impl ReviewFeedback {
+    pub fn new(viewport: &gtk::Overlay) -> Self {
+        let widget = gtk::Revealer::new();
+        widget.set_halign(gtk::Align::Center);
+        widget.set_valign(gtk::Align::Start);
+        widget.set_margin_top(12);
+        widget.set_transition_type(gtk::RevealerTransitionType::Crossfade);
+        let text = widgets::label("", &["review-feedback"]);
+        widget.add(&text);
+        viewport.add_overlay(&widget);
+        viewport.set_overlay_pass_through(&widget, true);
+        Self {
+            widget,
+            text,
+            dismiss: Rc::default(),
+        }
+    }
+
+    pub fn show(&self, message: &str, milestone: bool, animate: bool) {
+        self.cancel_dismissal();
+        self.text.set_text(message);
+        let theme = self.text.style_context();
+        if milestone {
+            theme.add_class("review-feedback-milestone");
+        } else {
+            theme.remove_class("review-feedback-milestone");
+        }
+        self.widget
+            .set_transition_duration(if animate { 160 } else { 0 });
+        self.widget.set_reveal_child(true);
+        let dismiss = self.dismiss.clone();
+        let widget = self.widget.downgrade();
+        // The source is retired when it fires or when this review is dropped.
+        self.dismiss.replace(Some(glib::timeout_add_local_once(
+            Duration::from_millis(if milestone { 2100 } else { 1300 }),
+            move || {
+                dismiss.take();
+                if let Some(widget) = widget.upgrade() {
+                    widget.set_reveal_child(false);
+                }
+            },
+        )));
+    }
+
+    pub fn clear(&self) {
+        self.cancel_dismissal();
+        self.widget.set_reveal_child(false);
+    }
+
+    fn cancel_dismissal(&self) {
+        if let Some(dismiss) = self.dismiss.take() {
+            dismiss.remove();
+        }
+    }
+}
+
+impl Drop for ReviewFeedback {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
 
 pub(super) struct ReviewProgress {
     pub widget: gtk::Box,

@@ -725,6 +725,29 @@ impl BehaviorGraph {
         self.selected.get().map(|(node, _)| node)
     }
 
+    pub(super) fn next_unapproved_box(&self, c: &Canvas) -> Option<usize> {
+        let flow = c.flow.borrow();
+        let graph = flow.as_ref()?.graphs.get(c.graph_group.get())?.as_ref()?;
+        let order = |index: usize| {
+            let node = &graph.nodes[index];
+            (node.sequence, node.depth, index)
+        };
+        let current = self.active_review_box().map(order);
+        (0..graph.nodes.len())
+            .filter(|&node| !c.box_approved(node))
+            .min_by_key(|&node| {
+                let position = order(node);
+                (current.is_some_and(|current| position <= current), position)
+            })
+    }
+
+    pub(super) fn open_next_unapproved_box(&self, c: &Rc<Canvas>) {
+        if let Some(node) = self.next_unapproved_box(c) {
+            self.select(c, node, 0, true);
+            Self::focus_map_after_pointer_selection(c);
+        }
+    }
+
     pub(super) fn chat_source_line(&self, c: &Canvas) -> Option<usize> {
         let (node, step) = self.selected.get()?;
         let flow = c.flow.borrow();
@@ -941,6 +964,7 @@ impl Canvas {
     }
 
     pub(super) fn change_graph(self: &Rc<Self>) {
+        self.feedback.clear();
         self.evidence_shortcut.take();
         self.clear_evidence_focus();
         if let Some(g) = self.graph.get() {

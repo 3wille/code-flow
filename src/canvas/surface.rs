@@ -212,6 +212,7 @@ pub(super) struct ReviewViewport {
     pub(super) changes: change_pane::ChangePane,
     pub(super) detail: gtk::Stack,
     pub(super) map_tools: gtk::Box,
+    pub(super) feedback: super::review_widgets::ReviewFeedback,
 }
 
 impl ReviewViewport {
@@ -229,6 +230,7 @@ impl ReviewViewport {
         preview.set_no_show_all(true);
         viewport.add_overlay(&preview);
         viewport.set_overlay_pass_through(&preview, false);
+        let feedback = super::review_widgets::ReviewFeedback::new(&viewport);
         // The zoom preview accepts pointer input, but its window must never
         // overlap the native scrollbar tracks around the map.
         scroll.connect_size_allocate(glib::clone!(@weak preview => move |scroll, _| {
@@ -283,6 +285,7 @@ impl ReviewViewport {
             changes,
             detail,
             map_tools,
+            feedback,
         }
     }
 }

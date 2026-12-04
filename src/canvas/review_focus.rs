@@ -15,6 +15,7 @@ pub(super) struct ReviewFocus {
     location: gtk::Label,
     approve: gtk::Button,
     viewed: gtk::Button,
+    next: gtk::Button,
 }
 
 impl ReviewFocus {
@@ -46,9 +47,14 @@ impl ReviewFocus {
         location.set_ellipsize(pango::EllipsizeMode::End);
         let approve = widgets::button("Approve box");
         theme::style(&approve, "primary");
+        let next = widgets::button("Next box →");
+        theme::style(&next, "primary");
+        next.set_no_show_all(true);
+        next.set_tooltip_text(Some("Go to the next box that needs review in this flow"));
         let viewed = widgets::button("Mark file viewed");
         viewed.set_tooltip_text(Some("Mark all changes in this file as viewed"));
         footer.pack_start(&location, true, true, 0);
+        footer.pack_end(&next, false, false, 0);
         footer.pack_end(&approve, false, false, 0);
         footer.pack_end(&viewed, false, false, 0);
         for child in heading.children().into_iter().chain(footer.children()) {
@@ -65,12 +71,18 @@ impl ReviewFocus {
             location,
             approve,
             viewed,
+            next,
         }
     }
 
     pub fn bind(&self, c: &Rc<Canvas>) {
         self.approve
             .connect_clicked(glib::clone!(@weak c => move |_| c.toggle_viewed()));
+        self.next.connect_clicked(glib::clone!(@weak c => move |_| {
+            if let Some(graph) = c.behavior() {
+                graph.open_next_unapproved_box(&c);
+            }
+        }));
         self.viewed
             .connect_clicked(glib::clone!(@weak c => move |_| {
                 if let Some(file) = c.focused_review_file() {
@@ -125,11 +137,23 @@ impl ReviewFocus {
             format!("Line {} · Selected step", anchor.line)
         });
         set_label(&self.location, &location);
-        let active = c.behavior().and_then(|g| g.active_review_box());
+        let graph = c.behavior();
+        let active = graph.and_then(|g| g.active_review_box());
         let selected_files = c.has_evidence_selection();
+        let approved = !selected_files && active.is_some_and(|node| c.box_approved(node));
+        self.next
+            .set_visible(approved && graph.is_some_and(|g| g.next_unapproved_box(c).is_some()));
+        let style = self.approve.style_context();
+        if approved {
+            style.remove_class("primary");
+            style.add_class("review-approved-button");
+        } else {
+            style.remove_class("review-approved-button");
+            style.add_class("primary");
+        }
         self.approve.set_label(if selected_files {
             "Approve selected"
-        } else if active.is_some_and(|node| c.box_approved(node)) {
+        } else if approved {
             "✓ Box approved"
         } else if active.is_some() {
             "Approve box"
