@@ -958,6 +958,42 @@ impl BehaviorGraph {
 }
 
 impl Canvas {
+    pub fn chat_flow_context(&self) -> Option<serde_json::Value> {
+        use serde_json::json;
+
+        let flow = self.flow.borrow();
+        let flow = flow.as_ref()?;
+        let group = self.graph_group.get();
+        let title = flow.titles.get(group)?;
+        let graph = flow.graphs.get(group)?.as_ref();
+        let selected = self.graph.get().and_then(|view| view.selected.get());
+        let focused = selected.and_then(|(node, step)| {
+            let node = graph?.nodes.get(node)?;
+            let statement = node.anchors.get(step)?;
+            Some((
+                node.id.as_str(),
+                json!({
+                    "id": node.id, "title": node.title, "summary": node.summary,
+                    "file": node.file, "step_number": step + 1,
+                    "step": {
+                        "line": statement.line, "side": statement.side,
+                        "explanation": statement.show,
+                    },
+                }),
+            ))
+        });
+        let (diagram, diagram_truncated) = graph.map_or((None, false), |graph| {
+            graph.chat_diagram(focused.as_ref().map(|(id, _)| *id))
+        });
+        Some(json!({
+            "title": title,
+            "description": flow.descriptions.get(group).and_then(Option::as_ref),
+            "focused_box": focused.map(|(_, box_context)| box_context),
+            "diagram": diagram,
+            "diagram_truncated": diagram_truncated,
+        }))
+    }
+
     pub(super) fn next_unreviewed_flow(&self) -> Option<(usize, String)> {
         let flow = self.flow.borrow();
         let flow = flow.as_ref()?;
