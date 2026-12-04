@@ -19,6 +19,7 @@ mod progress;
 mod render;
 mod review_flow;
 mod review_focus;
+mod review_position;
 mod session;
 mod surface;
 mod zoom;
@@ -40,6 +41,7 @@ use session::ReviewSession;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    path::PathBuf,
     rc::Rc,
 };
 
@@ -95,6 +97,8 @@ pub struct Canvas {
     changes: change_pane::ChangePane,
     updating_flows: Cell<bool>,
     graph_group: Cell<usize>,
+    position_path: PathBuf,
+    resume_step: Cell<Option<(usize, usize)>>,
     graph: std::cell::OnceCell<behavior_graph::BehaviorGraph>,
     files: Vec<FilePatch>,
     patches: Vec<PatchText>,
@@ -175,6 +179,10 @@ impl Canvas {
             .transpose()?;
         let review = ReviewSession::open(scope, merge, head, flow.as_ref(), &files, &patches)?;
         let has_initial_flow = flow.is_some();
+        let position_path = review_position::ReviewPosition::path(scope, merge, head);
+        let resume = flow
+            .as_ref()
+            .and_then(|flow| review_position::ReviewPosition::load(&position_path)?.locate(flow));
         let widget = gtk::Box::new(V, 8);
         let surface::MapToolbar {
             tools,
@@ -218,6 +226,9 @@ impl Canvas {
             map_tools,
             feedback,
         } = surface::ReviewViewport::new(&widget);
+        if let Some((group, _, _)) = resume {
+            picker.set_active(Some(group as u32));
+        }
         let natural_sizes = render::NaturalSizes::new(files.len());
         let canvas = Rc::new(Self {
             merge: merge.to_owned(),
@@ -244,7 +255,9 @@ impl Canvas {
             folder_backup: RefCell::default(),
             changes,
             updating_flows: Cell::new(false),
-            graph_group: Cell::new(0),
+            graph_group: Cell::new(resume.map_or(0, |(group, _, _)| group)),
+            position_path,
+            resume_step: Cell::new(resume.map(|(_, node, step)| (node, step))),
             graph: std::cell::OnceCell::new(),
             files,
             patches,
@@ -259,7 +272,7 @@ impl Canvas {
             evidence_excerpt: Cell::new(None),
             open,
             changed: RefCell::default(),
-            zoom: Cell::new(1.0),
+            zoom: Cell::new(0.90),
             drag: Cell::default(),
             center_press: Cell::default(),
             pending_pan: Cell::default(),

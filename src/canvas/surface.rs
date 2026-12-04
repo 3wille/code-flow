@@ -255,6 +255,7 @@ impl ReviewViewport {
         detail.set_no_show_all(true);
         detail.add_named(&changes.widget, "changes");
         let columns = gtk::Paned::new(H);
+        columns.set_widget_name("code-flow-review-columns");
         let map = gtk::Box::new(V, 0);
         let map_tools = gtk::Box::new(H, 6);
         map_tools.set_no_show_all(true);
@@ -264,12 +265,31 @@ impl ReviewViewport {
         columns.pack1(&map, false, true);
         columns.pack2(&detail, true, true);
         let last_width = Cell::new(0);
-        columns.connect_size_allocate(glib::clone!(@weak detail => move |columns, allocation| {
+        let place_divider = |columns: &gtk::Paned| {
+            let width = columns.allocated_width();
+            if columns.is_mapped()
+                && width > 1
+                && columns.child2().is_some_and(|detail| detail.is_visible())
+            {
+                columns.set_position(width * 48 / 100);
+            }
+        };
+        columns.connect_map(move |columns| {
+            glib::idle_add_local_once(
+                glib::clone!(@weak columns => move || place_divider(&columns)),
+            );
+        });
+        columns.connect_size_allocate(move |columns, allocation| {
             let width = allocation.width();
-            if detail.is_visible() && width >= 600 && last_width.replace(width) != width {
-                glib::idle_add_local_once(glib::clone!(@weak columns => move || {
-                    columns.set_position(columns.allocated_width() * 39 / 100);
-                }));
+            if columns.is_mapped() && last_width.replace(width) != width {
+                glib::idle_add_local_once(
+                    glib::clone!(@weak columns => move || place_divider(&columns)),
+                );
+            }
+        });
+        detail.connect_visible_notify(glib::clone!(@weak columns => move |detail| {
+            if detail.is_visible() {
+                glib::idle_add_local_once(glib::clone!(@weak columns => move || place_divider(&columns)));
             }
         }));
         changes

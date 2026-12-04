@@ -66,12 +66,12 @@ impl ChangePane {
         let text = super::patch_view::text();
         text.set_left_margin(8);
         text.set_right_margin(8);
-        text.set_pixels_below_lines(2);
+        text.set_pixels_below_lines(1);
         let path = crate::backend::state_dir().join("flow-code-font-size");
         let size = std::fs::read_to_string(&path)
             .ok()
             .and_then(|value| value.trim().parse::<i32>().ok())
-            .unwrap_or(14)
+            .unwrap_or(13)
             .clamp(8, 24);
         let size_control = gtk::SpinButton::with_range(8., 24., 1.);
         size_control.set_value(size.into());

@@ -667,17 +667,15 @@ impl BehaviorGraph {
     fn select(&self, c: &Rc<Canvas>, n: usize, a: usize, reveal: bool) {
         c.clear_evidence_selection();
         c.clear_evidence_focus();
-        if let Some(node) = c
-            .flow
-            .borrow()
-            .as_ref()
-            .and_then(|f| f.graphs[c.graph_group.get()].as_ref())
-            .and_then(|g| g.nodes.get(n))
-        {
+        let flow = c.flow.borrow();
+        let group = c.graph_group.get();
+        let Some(flow) = flow.as_ref() else { return };
+        if let Some(node) = flow.graphs[group].as_ref().and_then(|g| g.nodes.get(n)) {
             if a >= node.anchors.len() {
                 return;
             }
             self.selected.set(Some((n, a)));
+            c.save_review_position(&flow.titles[group], &node.id, a);
             self.inspector.open(n, node, a);
             c.changes.focus_step(c, node, a);
             self.sync_navigation(c);
@@ -1047,6 +1045,14 @@ impl Canvas {
                 }
             }
             self.focus_map();
+        }
+    }
+
+    fn save_review_position(&self, flow: &str, node: &str, step: usize) {
+        if let Err(error) =
+            super::review_position::ReviewPosition::save(&self.position_path, flow, node, step)
+        {
+            eprintln!("Could not save review position: {error}");
         }
     }
 

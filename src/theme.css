@@ -155,11 +155,11 @@ button label.branch-good, button.behavior-edge-label label.branch-good { color: 
 
 .flow-changes { background-color: @cf_panel; border-left: 1px solid @cf_line; }
 .flow-changes-title { font-weight: bold; color: @cf_text; }
-.map-code-map-tools { background-color: @cf_raised; border-bottom: 1px solid @cf_line; padding: 8px 10px; }
+.map-code-map-tools { background-color: @cf_raised; border-bottom: 1px solid @cf_line; padding: 6px 10px; }
 .map-code-map-label { font-family: sans-serif; font-weight: bold; color: @cf_text; }
-.map-code-focus { background-color: @cf_panel; padding: 18px 20px 14px; }
+.map-code-focus { background-color: @cf_panel; padding: 14px 18px 11px; }
 .map-code-focus-title { font-family: sans-serif; font-size: 13px; font-weight: bold; color: @cf_accent; }
-.map-code-action { font-family: sans-serif; font-size: 25px; font-weight: bold; color: @cf_text; }
+.map-code-action { font-family: sans-serif; font-size: 22px; font-weight: bold; color: @cf_text; }
 .map-code-context { font-family: sans-serif; font-size: 13px; color: @cf_text_dim; }
 .map-code-filebar { background-color: @cf_raised; border-top: 1px solid @cf_line; border-bottom: 1px solid @cf_line; padding: 4px 12px; }
 .map-code-filebar button { padding: 2px 8px; min-height: 23px; }
