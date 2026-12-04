@@ -256,6 +256,24 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     board.navigate_step(true);
     assert_eq!(action().text().as_str(), next);
     assert!(highlighted(&diff(), "flow-current-step"));
+    let snapshot = app.context().unwrap();
+    let flow_context = &snapshot["flow"];
+    assert_eq!(
+        flow_context["title"],
+        "Read the discount hint in the price block"
+    );
+    assert_eq!(flow_context["focused_box"]["id"], "hint");
+    assert_eq!(flow_context["focused_box"]["step"]["explanation"], next);
+    assert_eq!(flow_context["focused_box"]["step"]["line"], 273);
+    assert_eq!(
+        flow_context["diagram"]["nodes"].as_array().unwrap().len(),
+        3
+    );
+    assert_eq!(
+        flow_context["diagram"]["edges"][0]["label"],
+        "Check eligibility"
+    );
+    assert_eq!(snapshot["file"], files[0]);
     app.toggle_sidebar();
     wait_frame();
     assert!(app.notebook.is_mapped());
@@ -361,6 +379,9 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     assert!(press(key::Down, ModifierType::empty()));
     assert_flow_position("Flow 2 of 2");
     assert_eq!(action().text().as_str(), "Show the completed preview.");
+    let flow_context = &app.context().unwrap()["flow"];
+    assert_eq!(flow_context["title"], "Finish the PDF preview");
+    assert_eq!(flow_context["diagram"]["nodes"][0]["id"], "finish");
     assert_eq!(
         map_back.tooltip_text().as_deref(),
         Some("Previous flow (←)")
@@ -562,6 +583,7 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     .unwrap();
     folders.clicked();
     until("folder map", 10, || !board.shows_flow());
+    assert!(app.context().unwrap()["flow"].is_null());
     board.set_zoom(0.75);
     wait_frame();
     let file_title = || {

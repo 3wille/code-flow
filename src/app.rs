@@ -1128,6 +1128,7 @@ impl App {
             "file":file.map(|f| &f.path),"diff":file.map(|_| diff),"diff_truncated":diff_truncated,
             "focused_line":board.and_then(|board| board.chat_source_line()),
             "focused_excerpt":board.and_then(|board| board.chat_excerpt()),
+            "flow":board.filter(|_| self.map_visible()).and_then(|board| board.chat_flow_context()),
             "selection":text,"selection_truncated":truncated,
             "selection_diff_rows":selection.as_ref().map(|s| [s.first,s.last]),
         }))

@@ -1,6 +1,7 @@
 use super::{box_review::BoxReview, Canvas, FilePatch, PatchText};
 use gtk::prelude::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -95,13 +96,13 @@ struct Step {
     references: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub(super) struct Graph {
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub(super) struct GraphNode {
     pub id: String,
     pub title: String,
@@ -118,7 +119,7 @@ fn head_side() -> String {
     "head".into()
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub(super) struct GraphAnchor {
     pub kind: String,
     pub show: String,
@@ -130,7 +131,7 @@ pub(super) struct GraphAnchor {
     pub related: Vec<GraphRelated>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub(super) struct GraphRelated {
     pub file: String,
     pub label: String,
@@ -140,7 +141,7 @@ pub(super) struct GraphRelated {
     pub side: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub(super) struct GraphEdge {
     pub from: String,
     pub to: String,
@@ -153,6 +154,44 @@ pub(super) struct GraphEdge {
 }
 
 impl Graph {
+    pub(super) fn chat_diagram(&self, focused: Option<&str>) -> (Option<Value>, bool) {
+        const MAX_DIAGRAM_BYTES: usize = 60_000;
+        let fits =
+            |map: &Value| serde_json::to_vec(map).is_ok_and(|data| data.len() <= MAX_DIAGRAM_BYTES);
+        let full = json!(self);
+        if fits(&full) {
+            return (Some(full), false);
+        }
+
+        // Keep the focused box and its direct connections together on large maps.
+        let mut nearby = HashSet::new();
+        if let Some(id) = focused {
+            nearby.insert(id);
+            for edge in &self.edges {
+                if edge.from == id {
+                    nearby.insert(edge.to.as_str());
+                } else if edge.to == id {
+                    nearby.insert(edge.from.as_str());
+                }
+            }
+        }
+        let nodes: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|n| nearby.contains(n.id.as_str()))
+            .collect();
+        let edges: Vec<_> = self
+            .edges
+            .iter()
+            .filter(|e| nearby.contains(e.from.as_str()) && nearby.contains(e.to.as_str()))
+            .collect();
+        if nodes.is_empty() {
+            return (None, true);
+        }
+        let local = json!({"nodes": nodes, "edges": edges});
+        (fits(&local).then_some(local), true)
+    }
+
     // Before summaries lived on the nodes, a linked review step could carry
     // the same prose in "method · purpose". Never borrow it from a different
     // use of the same source file.
@@ -581,7 +620,24 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    #[test]
+    fn oversized_chat_diagram_keeps_the_focused_box_and_its_connections() {
+        let box_node = |id: &str, summary: &str| {
+            json!({"id":id,"title":id,"summary":summary,"layer":"App","file":"a.ts",
+                "sequence":0,"depth":0,"anchors":[]})
+        };
+        let graph: Graph = serde_json::from_value(json!({
+            "nodes": [box_node("focus", "Show the hint"), box_node("callee", ""), box_node("other", &"x".repeat(60_001))],
+            "edges": [{"from":"focus","to":"callee","kind":"call","label":"Check eligibility"}],
+        })).unwrap();
+        let (map, truncated) = graph.chat_diagram(Some("focus"));
+        assert!(truncated);
+        let map = map.unwrap();
+        assert_eq!(map["nodes"].as_array().unwrap().len(), 2);
+        assert_eq!(map["nodes"][0]["summary"], "Show the hint");
+        assert_eq!(map["edges"][0]["to"], "callee");
+    }
 
     #[test]
     fn imports_source_coordinates_independent_of_step_array_order() {

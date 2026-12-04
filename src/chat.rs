@@ -438,6 +438,9 @@ impl Chat {
                         rows[0], rows[1]
                     ));
                 }
+                if let Some(title) = value["flow"]["title"].as_str() {
+                    s.push_str(&format!("\nFlow: {title}"));
+                }
                 s
             }
             Err(e) => e,
