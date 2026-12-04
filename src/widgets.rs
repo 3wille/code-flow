@@ -237,7 +237,7 @@ pub fn help(parent: &gtk::Window) -> gtk::Window {
             &[
                 ("Ctrl + ← / →", "Open the previous or next flow"),
                 ("→", "Next box in review order"),
-                ("←", "Move to the box on the left"),
+                ("←", "Previous box in review order"),
                 ("↓ / ↑", "Enter a called box or return to its caller"),
                 (
                     "J / K",

@@ -226,7 +226,7 @@ impl BehaviorGraph {
         map_tools.pack_end(&box_nav, false, false, 4);
         let mut box_keys = Vec::new();
         for (key, dir, name) in [
-            ("←", "left", "Box to the left"),
+            ("← Back", "left", "Previous box"),
             ("Next →", "right", "Next box"),
             ("↓", "down", "Called box"),
             ("↑", "up", "Caller box"),

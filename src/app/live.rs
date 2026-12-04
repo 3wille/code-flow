@@ -284,6 +284,11 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         button.label().as_deref() == Some("Next →")
     })
     .unwrap();
+    let map_back = mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+        button.label().as_deref() == Some("← Back")
+    })
+    .unwrap();
+    assert!(!map_back.is_sensitive());
     view.grab_focus();
     assert!(press(key::Right, ModifierType::empty()));
     assert_eq!(
@@ -299,7 +304,17 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         "Prepare the discount positions for the PDF."
     );
     assert!(!map_next.is_sensitive());
-    original.clicked();
+    assert!(press(key::Left, ModifierType::empty()));
+    assert_eq!(
+        action().text().as_str(),
+        "Check which VAT type the document uses."
+    );
+    assert!(highlighted(&diff(), "flow-current-step"));
+    wait_frame();
+    crate::widgets::capture_window(&app.window, &output.join("left-arrow-back.png"));
+    map_back.clicked();
+    assert_eq!(action().text().as_str(), first);
+    assert!(!map_back.is_sensitive());
     board.navigate_step(true);
     app.pr.grab_focus();
     assert_eq!(app.window.focused_widget(), Some(app.pr.clone().upcast()));

@@ -21,7 +21,6 @@ pub(super) fn next_changed_box(
 
 #[derive(Default, Clone)]
 struct Links {
-    left: Option<usize>,
     caller: Option<usize>,
     called: Option<usize>,
     // Forward links only. Returning a result does not make the callee a caller.
@@ -79,7 +78,7 @@ impl BoxNavigation {
                 links[child].caller = Some(parent);
             }
         }
-        // The directional caller and sibling controls still use authored connections.
+        // Up and Down still follow the authored call relationships.
         let mut siblings: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
         for (i, link) in links.iter().enumerate() {
             siblings.entry(link.caller).or_default().push(i);
@@ -92,26 +91,6 @@ impl BoxNavigation {
             } else {
                 first = band.first().copied()
             }
-            for pair in band.windows(2) {
-                links[pair[1]].left = Some(pair[0]);
-            }
-        }
-        // A handoff can leave a call stack horizontally, as when a browser
-        // helper invokes an endpoint in the next top-level column.
-        for edge in &graph.edges {
-            if !matches!(edge.kind.as_str(), "handoff" | "response" | "sequence") {
-                continue;
-            }
-            let (a, b) = (ids[edge.from.as_str()], ids[edge.to.as_str()]);
-            if nodes[a].sequence == nodes[b].sequence {
-                continue;
-            }
-            let (left, right) = if nodes[a].sequence < nodes[b].sequence {
-                (a, b)
-            } else {
-                (b, a)
-            };
-            links[right].left.get_or_insert(left);
         }
         let review_order = review_order(graph, &connections, first);
         Self {
@@ -124,12 +103,13 @@ impl BoxNavigation {
     pub fn neighbor(&self, current: usize, direction: &str) -> Option<usize> {
         let link = self.links.get(current)?;
         match direction {
-            "left" => link.left,
-            "right" => self
-                .review_order
-                .windows(2)
-                .find(|pair| pair[0] == current)
-                .map(|pair| pair[1]),
+            "left" | "right" => {
+                let (from, to) = if direction == "right" { (0, 1) } else { (1, 0) };
+                self.review_order
+                    .windows(2)
+                    .find(|pair| pair[from] == current)
+                    .map(|pair| pair[to])
+            }
             "up" => link.caller,
             "down" => link.called,
             _ => None,
@@ -272,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_call_and_left_navigation_with_the_new_review_order() {
+    fn keeps_caller_navigation_with_the_review_order() {
         let nodes = [
             ("replace", 3, 2),
             ("ui", 0, 0),
@@ -306,7 +286,6 @@ mod tests {
         assert_eq!(nav.neighbor(3, "down"), Some(4));
         assert_eq!(nav.neighbor(4, "down"), Some(5));
         assert_eq!(nav.neighbor(7, "up"), Some(0));
-        assert_eq!(nav.neighbor(0, "left"), Some(6));
         assert_eq!(nav.neighbor(6, "up"), Some(4));
         assert_eq!(nav.neighbor(4, "up"), Some(3));
         assert_eq!(nav.review_order, [1, 2, 5, 6, 0, 7, 3, 4, 8]);
@@ -346,6 +325,10 @@ mod tests {
         let order: Vec<_> =
             std::iter::successors(nav.first, |&node| nav.neighbor(node, "right")).collect();
         assert_eq!(order, [2, 6, 4, 3, 8, 1, 5, 0, 7]);
+        let backward: Vec<_> =
+            std::iter::successors(order.last().copied(), |&node| nav.neighbor(node, "left"))
+                .collect();
+        assert_eq!(backward, order.iter().rev().copied().collect::<Vec<_>>());
         assert_eq!(
             nav.next_pending(Some(2), |node| [3, 5].contains(&node)),
             Some(3)
