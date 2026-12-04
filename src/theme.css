@@ -120,7 +120,7 @@ button.review-selection-dot, button.review-selection-dot:hover, button.review-se
     background: transparent; box-shadow: none;
 }
 button.review-selection-dot:focus { outline: 1px solid @cf_accent; outline-offset: -2px; }
-.behavior-evidence-focused { border-color: @cf_accent; }
+.behavior-node.behavior-evidence-focused { border-color: @cf_accent; box-shadow: 0 0 0 2px @cf_accent; }
 .behavior-node-head { background-color: @cf_panel; border-radius: 9px; }
 .behavior-node.behavior-approved:not(.behavior-current-box) .behavior-node-head { background-color: @cf_good_bg; }
 .behavior-summary { font-family: sans-serif; color: @cf_text; }

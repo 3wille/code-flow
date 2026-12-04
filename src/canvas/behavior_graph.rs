@@ -52,6 +52,12 @@ struct NodeCard {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewStop {
+    Box(usize),
+    File(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ConnectionFocus {
     Edge(usize),
     Step(usize, usize),
@@ -375,7 +381,7 @@ impl BehaviorGraph {
             let approved = (0..total).filter(|&i| c.box_approved(i)).count();
             self.progress.update(approved, total);
             let style = self.next_flow.style_context();
-            if approved == total && next.is_some() {
+            if approved == total && next.is_some() && c.next_unapproved_evidence().is_none() {
                 style.add_class("flow-next-ready");
             } else {
                 style.remove_class("flow-next-ready");
@@ -555,18 +561,16 @@ impl BehaviorGraph {
         let cards = self.cards.borrow();
         let picked = target.and_then(|(n, a)| cards.get(n).map(|card| (a, card.rows.len())));
         let single_step = inspecting_step && picked.is_some_and(|(_, len)| len == 1);
-        c.changes.focus.navigation.set_no_show_all(single_step);
-        c.changes.focus.navigation.set_visible(!single_step);
+        let show_steps = !single_step && !c.has_evidence_focus();
+        c.changes.focus.navigation.set_no_show_all(!show_steps);
+        c.changes.focus.navigation.set_visible(show_steps);
         let position = match picked {
             Some((a, len)) if inspecting_step => format!("{} / {len}", a + 1),
             _ => String::new(),
         };
         self.step_position.set_text(&position);
         for (dir, b) in &self.box_keys {
-            let nav = self.navigation.borrow();
-            let within_flow = target
-                .map_or(nav.first, |(n, _)| nav.neighbor(n, dir))
-                .is_some();
+            let within_flow = self.neighbor(c, dir).is_some();
             let across_flows = !within_flow
                 && matches!(*dir, "left" | "right")
                 && c.adjacent_flow(*dir == "right", true).is_some();
@@ -610,13 +614,7 @@ impl BehaviorGraph {
     }
 
     fn select_box(&self, c: &Rc<Canvas>, n: usize) {
-        c.clear_evidence_selection();
-        if self.inspector.widget.is_visible() {
-            self.select(c, n, 0, false);
-        } else {
-            self.selected.set(Some((n, 0)));
-            self.sync_navigation(c);
-        }
+        self.select(c, n, 0, false);
         self.reveal(c, n);
     }
 
@@ -792,15 +790,62 @@ impl BehaviorGraph {
             .map(|anchor| anchor.line)
     }
 
-    pub(super) fn navigate(&self, c: &Rc<Canvas>, direction: &str) {
-        let n = {
+    fn review_route(&self, c: &Canvas) -> Vec<ReviewStop> {
+        self.navigation
+            .borrow()
+            .review_order
+            .iter()
+            .copied()
+            .map(ReviewStop::Box)
+            .chain(
+                c.evidence_approvals
+                    .borrow()
+                    .iter()
+                    .map(|card| ReviewStop::File(card.file)),
+            )
+            .collect()
+    }
+
+    fn neighbor(&self, c: &Canvas, direction: &str) -> Option<ReviewStop> {
+        if !matches!(direction, "left" | "right") {
             let nav = self.navigation.borrow();
-            self.selected
+            return self
+                .selected
                 .get()
                 .map_or(nav.first, |(n, _)| nav.neighbor(n, direction))
+                .map(ReviewStop::Box);
+        }
+        let route = self.review_route(c);
+        let current = self
+            .selected
+            .get()
+            .map(|(node, _)| ReviewStop::Box(node))
+            .or_else(|| {
+                c.evidence_focus
+                    .get()
+                    .filter(|(group, _)| *group == c.graph_group.get())
+                    .map(|(_, file)| ReviewStop::File(file))
+            });
+        let Some(current) = current.filter(|stop| route.contains(stop)) else {
+            return route.first().copied();
         };
-        if let Some(n) = n {
-            self.select_box(c, n);
+        let (from, to) = if direction == "right" { (0, 1) } else { (1, 0) };
+        route
+            .windows(2)
+            .find(|pair| pair[from] == current)
+            .map(|pair| pair[to])
+    }
+
+    fn open_review_stop(&self, c: &Rc<Canvas>, stop: ReviewStop) {
+        match stop {
+            ReviewStop::Box(node) => self.select_box(c, node),
+            ReviewStop::File(file) => self.open_review_file(c, file),
+        }
+    }
+
+    pub(super) fn navigate(&self, c: &Rc<Canvas>, direction: &str) {
+        if let Some(stop) = self.neighbor(c, direction) {
+            self.open_review_stop(c, stop);
         } else if matches!(direction, "left" | "right") {
             self.cross_flow_boundary(c, direction == "right");
         }
@@ -816,18 +861,18 @@ impl BehaviorGraph {
             return;
         }
         let Some(graph) = c.behavior() else { return };
-        let Some(last) = graph.navigation.borrow().last() else {
-            return;
-        };
-        graph.select_box(c, last);
-        c.after_layout(move |c| {
-            if let Some(graph) = c
-                .behavior()
-                .filter(|g| c.graph_group.get() == group && g.active_review_box() == Some(last))
-            {
-                graph.reveal(c, last);
+        if let Some(&last) = graph.review_route(c).last() {
+            graph.open_review_stop(c, last);
+            if let ReviewStop::Box(node) = last {
+                c.after_layout(move |c| {
+                    if let Some(graph) = c.behavior().filter(|g| {
+                        c.graph_group.get() == group && g.active_review_box() == Some(node)
+                    }) {
+                        graph.reveal(c, node);
+                    }
+                });
             }
-        });
+        }
     }
 
     pub(super) fn navigate_step(&self, c: &Rc<Canvas>, forward: bool) {

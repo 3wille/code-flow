@@ -5,6 +5,49 @@ use crate::widgets::display_text;
 use super::evidence_review::{BlockSelection, EvidenceApproval, EvidenceShortcut};
 
 impl BehaviorGraph {
+    pub(in crate::canvas) fn open_review_file(&self, c: &Rc<Canvas>, file: usize) {
+        let group = c.graph_group.get();
+        c.focus_evidence_file(file);
+        let flow = c.flow.borrow();
+        let hunk = flow.as_ref().and_then(|flow| {
+            flow.changes.groups[group]
+                .files
+                .iter()
+                .find(|entry| entry.file == file)?
+                .evidence
+                .first()
+        });
+        if let Some(hunk) = hunk {
+            c.evidence_excerpt.set(Some((file, hunk.start)));
+            c.changes.reveal_patch(file, hunk.start, &hunk.rows);
+        } else {
+            c.changes.reveal(file);
+        }
+        c.after_layout(move |c| {
+            if c.evidence_focus.get() != Some((group, file)) {
+                return;
+            }
+            let card = c
+                .evidence_approvals
+                .borrow()
+                .iter()
+                .find(|card| card.file == file)
+                .and_then(|card| card.card.upgrade());
+            if let Some(card) = card {
+                if let Some((x, y)) = card.translate_coordinates(&*c.board.borrow(), 0, 0) {
+                    // GtkLayout translates child coordinates through its scrolled bin window.
+                    let (left, top) = c.viewport();
+                    c.center_rect(Rect {
+                        x: left + f64::from(x),
+                        y: top + f64::from(y),
+                        w: card.allocated_width().into(),
+                        h: card.allocated_height().into(),
+                    });
+                }
+            }
+        });
+    }
+
     pub(super) fn draw_evidence(
         &self,
         c: &Rc<Canvas>,
@@ -53,6 +96,7 @@ fn place_evidence(
     z: f64,
     css: &gtk::CssProvider,
 ) -> Option<(gtk::Box, i32, i32)> {
+    c.evidence_approvals.borrow_mut().clear();
     let group = c.graph_group.get();
     let changes = &flow.changes.groups[group];
     let files: Vec<_> = changes
@@ -126,6 +170,7 @@ fn place_evidence(
             }
         }),
     );
+    let mut cards = Vec::with_capacity(file_count);
     for (i, entry) in files.into_iter().enumerate() {
         let file = &c.files[entry.file];
         let card = gtk::Box::new(V, px(4.));
@@ -177,7 +222,7 @@ fn place_evidence(
         }));
         file_header.pack_start(&select, false, false, 0);
         file_header.pack_start(&name, true, true, 0);
-        if !rows.is_empty() {
+        let approval = if !rows.is_empty() {
             let approve = super::super::review_widgets::approval(
                 &format!("Approve changes in {}", file.path),
                 "Approve the changes shown in this block",
@@ -187,12 +232,6 @@ fn place_evidence(
             }
             let file = *file_index;
             let rows = rows.clone();
-            c.evidence_approvals.borrow_mut().push(EvidenceApproval {
-                file,
-                rows: rows.clone(),
-                button: approve.downgrade(),
-                card: card.downgrade(),
-            });
             approve.connect_toggled(glib::clone!(@weak c => move |button| {
                 let approved = rows.iter().all(|row| c.review.approved.borrow()[file].contains(row));
                 if button.is_active() && !approved {
@@ -203,7 +242,19 @@ fn place_evidence(
                 }
             }));
             file_header.pack_end(&approve, false, false, 0);
-        }
+            Some(approve.downgrade())
+        } else {
+            None
+        };
+        cards.push((
+            i % columns,
+            EvidenceApproval {
+                file: *file_index,
+                rows: rows.clone(),
+                button: approval,
+                card: card.downgrade(),
+            },
+        ));
         card.pack_start(&file_header, false, false, 0);
         if let Some(role) = flow
             .file_roles
@@ -256,6 +307,10 @@ fn place_evidence(
         grid.attach(&card, (i % columns) as i32, (i / columns) as i32, 1, 1);
     }
     board.put(&section, x, y);
+    // The file cards are read from top to bottom in each visible column.
+    cards.sort_by_key(|(column, _)| *column);
+    c.evidence_approvals
+        .replace(cards.into_iter().map(|(_, card)| card).collect());
     c.sync_evidence_approvals();
     section.show_all();
     let width = card_width * columns as i32 + px(10.) * (columns as i32 - 1);

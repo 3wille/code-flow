@@ -81,6 +81,9 @@ impl ReviewFocus {
             if let Some(graph) = c.behavior() {
                 if graph.next_unapproved_box(&c).is_some() {
                     graph.open_next_unapproved_box(&c);
+                } else if let Some(file) = c.next_unapproved_evidence() {
+                    graph.open_review_file(&c, file);
+                    c.focus_map();
                 } else {
                     c.open_next_unreviewed_flow();
                 }
@@ -107,6 +110,8 @@ impl ReviewFocus {
 
     pub fn update(&self, c: &Canvas, node: Option<&super::review_flow::GraphNode>, step: usize) {
         let file = c.focused_review_file();
+        let flow = c.flow.borrow();
+        let file_role = file.and_then(|file| flow.as_ref()?.file_roles.get(&c.files[file].path));
         let anchor = node.and_then(|node| node.anchors.get(step));
         let source = node
             .map(|node| node.file.as_str())
@@ -117,6 +122,7 @@ impl ReviewFocus {
         );
         let action = anchor
             .map(|anchor| anchor.show.as_str())
+            .or_else(|| file_role.map(String::as_str))
             .or_else(|| file.map(|_| "Review changes in this file."))
             .or_else(|| node.map(|node| node.title.as_str()))
             .unwrap_or("Select a step to review its code.");
@@ -142,18 +148,27 @@ impl ReviewFocus {
         let graph = c.behavior();
         let active = graph.and_then(|g| g.active_review_box());
         let selected_files = c.has_evidence_selection();
-        let approved = !selected_files && active.is_some_and(|node| c.box_approved(node));
+        let approved_box = !selected_files && active.is_some_and(|node| c.box_approved(node));
+        let approved_file = !selected_files && c.focused_evidence_approved();
+        let approved = approved_box || approved_file;
         let next_box = graph.is_some_and(|g| g.next_unapproved_box(c).is_some());
-        let next_flow = (!next_box).then(|| c.next_unreviewed_flow()).flatten();
+        let next_file = (!next_box).then(|| c.next_unapproved_evidence()).flatten();
+        let next_flow = (!next_box && next_file.is_none())
+            .then(|| c.next_unreviewed_flow())
+            .flatten();
         self.next
-            .set_visible(approved && (next_box || next_flow.is_some()));
+            .set_visible(approved && (next_box || next_file.is_some() || next_flow.is_some()));
         self.next.set_label(if next_box {
             "Next box →"
+        } else if next_file.is_some() {
+            "Next file →"
         } else {
             "Next flow →"
         });
         self.next.set_tooltip_text(if next_box {
             Some("Go to the next box that needs review in this flow")
+        } else if let Some(file) = next_file {
+            Some(c.files[file].path.as_str())
         } else {
             next_flow.as_ref().map(|(_, title)| title.as_str())
         });
@@ -172,8 +187,10 @@ impl ReviewFocus {
         }
         self.approve.set_label(if selected_files {
             "Approve selected"
-        } else if approved {
+        } else if approved_box {
             "✓ Box approved"
+        } else if approved_file {
+            "✓ Changes approved"
         } else if active.is_some() {
             "Approve box"
         } else {
@@ -186,8 +203,9 @@ impl ReviewFocus {
                 "Approve the current changes (Space or V)"
             },
         ));
-        self.approve
-            .set_sensitive(active.is_some() || c.has_evidence_focus() || selected_files);
+        self.approve.set_sensitive(
+            active.is_some() || (c.has_evidence_focus() && !approved_file) || selected_files,
+        );
         self.viewed.set_sensitive(file.is_some());
         self.viewed.set_label(
             if file.is_some_and(|file| c.review.viewed.borrow().contains(&file)) {

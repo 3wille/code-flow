@@ -73,6 +73,9 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         "document/italianInvoiceDiscount.ts",
         "pdf/generatePdfBlocks.ts",
         "pdf/finishPreview.ts",
+        "translations/a.json",
+        "translations/b.json",
+        "translations/c.json",
     ];
     let patch = "@@ -270,3 +270,5 @@ BalanceBlock\n   return (\n-    <BalanceRow key={key} />\n+    <Fragment key={key}>\n+      <BalanceRow />\n+      {showHint && <DiscountHint />}\n+    </Fragment>\n   )\n";
     let helper = "@@ -10,2 +10,3 @@\n export function supportsDiscount(document) {\n+  return document.taxType.startsWith('IT-')\n }\n";
@@ -98,8 +101,10 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     let first = "Keep one discount row and make room for the hint.";
     let next = "Check whether the document qualifies for the hint.";
     let bundle = json!({"format":"flowgen-pr-review-v1","head":head,"merge":base,
+    "file_roles":[{"path":files[4],"why":"Localize the preview notice."}],
     "flows":[{"title":"Read the discount hint in the price block","description":"The editor still shows one discount. The hint explains what changes in the PDF.",
-        "steps":[{"purpose":"Review the discount hint","files":&files[..3],"node":"hint"}],
+        "steps":[{"purpose":"Review the discount hint","files":&files[..3],"node":"hint"},
+            {"purpose":"Review the translations","files":&files[4..]}],
         "graph":{"nodes":[
             {"id":"hint","title":"Show the discount hint","file":files[0],"layer":"Editor","depth":0,"sequence":0,
              "summary":"The editor still shows one discount. The hint explains what changes in the PDF.",
@@ -300,6 +305,26 @@ fn map_and_code_keeps_the_action_with_its_diff() {
         "Prepare the discount positions for the PDF."
     );
     assert!(map_next.is_sensitive());
+    let review_file = |file| {
+        assert!(board.has_evidence_focus());
+        assert_eq!(board.chat_file().unwrap().path, file);
+        assert!(highlighted(&diff(), "flow-current-excerpt"));
+    };
+    map_next.clicked();
+    review_file(files[4]);
+    assert_eq!(action().text().as_str(), "Localize the preview notice.");
+    wait_frame();
+    let card = mapped_widget(board.widget.upcast_ref(), &|card: &gtk::Box| {
+        card.style_context().has_class("behavior-evidence-focused")
+    })
+    .unwrap();
+    let (x, _) = card.translate_coordinates(&board.scroll, 0, 0).unwrap();
+    assert!(x >= 0 && x + card.allocated_width() <= board.scroll.allocated_width());
+    crate::widgets::capture_window(&app.window, &output.join("review-file-card.png"));
+    assert!(press(key::Right, ModifierType::empty()));
+    review_file(files[6]);
+    assert!(press(key::Right, ModifierType::empty()));
+    review_file(files[5]);
     assert_eq!(map_next.tooltip_text().as_deref(), Some("Next flow (→)"));
     assert!(press(key::Right, ModifierType::empty()));
     assert_flow_position("Flow 2 of 2");
@@ -312,14 +337,17 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     crate::widgets::capture_window(&app.window, &output.join("arrow-next-flow.png"));
     assert!(press(key::Left, ModifierType::empty()));
     assert_flow_position("Flow 1 of 2");
-    assert_eq!(
-        action().text().as_str(),
-        "Prepare the discount positions for the PDF."
-    );
+    review_file(files[5]);
     map_next.clicked();
     assert_flow_position("Flow 2 of 2");
     map_back.clicked();
     assert_flow_position("Flow 1 of 2");
+    review_file(files[5]);
+    for file in [files[6], files[4]] {
+        assert!(press(key::Left, ModifierType::empty()));
+        review_file(file);
+    }
+    assert!(press(key::Left, ModifierType::empty()));
     assert_eq!(
         action().text().as_str(),
         "Prepare the discount positions for the PDF."
@@ -439,13 +467,23 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     }
     assert_progress("✓ All boxes reviewed", "3/3", 1.);
     assert!(next_box().is_none());
-    assert!(toolbar_next().style_context().has_class("flow-next-ready"));
+    assert!(!toolbar_next().style_context().has_class("flow-next-ready"));
     wait_frame();
-    assert!(feedback("✦ Flow done. Next flow is ready.")
+    assert!(feedback("✦ All boxes checked off. File changes are next.")
         .unwrap()
         .reveals_child());
     crate::widgets::capture_window(&app.window, &output.join("flow-reviewed.png"));
     assert_flow_position("Flow 1 of 2");
+    for file in [files[4], files[6], files[5]] {
+        mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+            button.label().as_deref() == Some("Next file →")
+        })
+        .unwrap()
+        .clicked();
+        review_file(file);
+        assert!(press(key::space, ModifierType::empty()));
+    }
+    assert!(toolbar_next().style_context().has_class("flow-next-ready"));
     footer_next().unwrap().clicked();
     assert_flow_position("Flow 2 of 2");
     assert_eq!(action().text().as_str(), "Show the completed preview.");
