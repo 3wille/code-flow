@@ -131,10 +131,6 @@ impl BehaviorGraph {
                 style(&evidence, css);
                 h.pack_end(&evidence, false, false, 0);
             }
-            b.set_tooltip_text(Some(&format!(
-                "Inspect {}:{} · {}",
-                node.file, anchor.line, anchor.show
-            )));
             if let Some(o) = b.accessible() {
                 o.set_name(&anchor.show);
             }
@@ -209,14 +205,14 @@ impl BehaviorGraph {
     pub(super) fn render(&self, c: &Rc<Canvas>, f: &ReviewFlow, graph: &Graph) {
         self.refresh_header(c, f);
         let navigation = BoxNavigation::new(graph);
+        let resume = c.resume_step.take();
         if self.selected.get().is_none() && !self.inspector.widget.is_visible() {
-            self.selected.set(navigation.first.map(|n| (n, 0)));
-            if let Some(n) = navigation.first {
+            if let Some((n, step)) = resume.or_else(|| navigation.first.map(|n| (n, 0))) {
+                self.selected.set(Some((n, step)));
                 let node = &graph.nodes[n];
-                if !node.anchors.is_empty() {
-                    self.inspector.open(n, node, 0);
-                    c.changes.focus_step(c, node, 0);
-                }
+                self.inspector.open(n, node, step);
+                c.changes.focus_step(c, node, step);
+                c.save_review_position(&f.titles[c.graph_group.get()], &node.id, step);
             }
         }
         self.navigation.replace(navigation);
@@ -353,6 +349,13 @@ impl BehaviorGraph {
         self.cards.replace(cards);
         self.sync_progress(c);
         self.sync_navigation(c);
+        if let Some(position) = resume {
+            c.after_layout(move |c| {
+                if let Some(graph) = c.behavior().filter(|g| g.selected.get() == Some(position)) {
+                    graph.reveal_selected_row(c);
+                }
+            });
+        }
     }
 }
 

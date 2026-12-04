@@ -151,6 +151,31 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     until("show the flow map", 10, || app.map_visible());
     wait_frame();
     let board = app.board.borrow().clone().unwrap();
+    let columns = mapped_widget(board.widget.upcast_ref(), &|pane: &gtk::Paned| {
+        pane.widget_name() == "code-flow-review-columns"
+    })
+    .unwrap();
+    let assert_split = || {
+        let map_share = f64::from(columns.position()) / f64::from(columns.allocated_width());
+        assert!(
+            (0.44..=0.54).contains(&map_share),
+            "map share was {map_share:.2}"
+        );
+        assert!(columns.child2().unwrap().allocated_width() > 0);
+    };
+    assert_split();
+    assert!(
+        mapped_widget(board.widget.upcast_ref(), &|label: &gtk::Label| {
+            label.text() == "90%"
+        })
+        .is_some()
+    );
+
+    if std::env::var_os("CODE_FLOW_TEST_DPI_ONLY").is_some() {
+        assert_eq!(app.window.scale_factor(), 2);
+        crate::widgets::capture_window(&app.window, &output.join("review-high-dpi.png"));
+        return;
+    }
     let assert_progress = |title: &str, reviewed: &str, fraction: f64| {
         let progress = mapped_widget(board.widget.upcast_ref(), &|widget: &gtk::Box| {
             widget.style_context().has_class("review-progress")
@@ -325,8 +350,18 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     })
     .unwrap();
     assert!(step_down.is_sensitive());
+    let step_row = |text| {
+        mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {
+            button.style_context().has_class("behavior-row")
+                && button.accessible().and_then(|item| item.name()).as_deref() == Some(text)
+        })
+        .unwrap()
+    };
+    assert!(!step_row(first).has_tooltip());
+    assert!(!step_row(next).has_tooltip());
     step_down.clicked();
     assert_eq!(action().text().as_str(), next);
+    assert!(!step_row(next).has_tooltip());
     assert!(highlighted(&diff(), "flow-current-step"));
     assert!(step_down.is_sensitive());
     assert_eq!(
@@ -645,8 +680,44 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     assert!(press(key::v, ModifierType::empty()));
     wait_frame();
     assert!(!file_viewed());
+    app.views.remove(&board.widget);
+    app.cancel.replace(Some(Arc::new(AtomicBool::new(false))));
+    app.draw_map(
+        &review,
+        Some(&serde_json::to_vec(&bundle).unwrap()),
+        false,
+        None,
+    );
+    assert!(app.board.borrow().as_ref().unwrap().navigate_flow(true));
+    let current = app.board.borrow().clone().unwrap();
+    current.navigate_step(true);
+    let saved = current.chat_flow_context().unwrap();
+    assert_eq!(saved["title"], "Finish the PDF preview");
+    assert_eq!(saved["focused_box"]["id"], "check-preview");
+    app.views.remove(&current.widget);
+    app.cancel.replace(Some(Arc::new(AtomicBool::new(false))));
+    app.draw_map(
+        &review,
+        Some(&serde_json::to_vec(&bundle).unwrap()),
+        false,
+        None,
+    );
+    let reopened = app
+        .board
+        .borrow()
+        .clone()
+        .unwrap()
+        .chat_flow_context()
+        .unwrap();
+    assert_eq!(reopened["title"], saved["title"]);
+    assert_eq!(reopened["focused_box"], saved["focused_box"]);
+    until("show the resumed review", 5, || app.map_visible());
+    wait_frame();
+    crate::widgets::capture_window(&app.window, &output.join("review-resumed.png"));
     app.window.unmaximize();
-    until("restore the Review window", 5, || !app.window.is_maximized());
+    until("restore the Review window", 5, || {
+        !app.window.is_maximized()
+    });
     wait_frame();
     crate::widgets::capture_window(&app.window, &output.join("review-window-restored.png"));
 }
