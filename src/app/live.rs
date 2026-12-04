@@ -837,17 +837,25 @@ fn review_by_flow() {
         photo("long-code-selection");
     }
     app.toggle_sidebar();
-    until("edit action is ready for the focused patch", 5, || {
+    until("chat is ready for the focused patch", 5, || {
         mapped_widget(app.notebook.upcast_ref(), &|button: &gtk::Button| {
-            button.label().as_deref() == Some("Prepare edit") && button.is_sensitive()
+            button.label().as_deref() == Some("Send") && button.is_sensitive()
         })
         .is_some()
     });
+    for label in ["Ask", "Prepare edit"] {
+        assert!(
+            mapped_widget(app.notebook.upcast_ref(), &|button: &gtk::Button| {
+                button.label().as_deref() == Some(label)
+            })
+            .is_none()
+        );
+    }
     let frame = Instant::now();
-    until("paint edit controls", 3, || {
+    until("paint chat controls", 3, || {
         frame.elapsed() >= Duration::from_millis(350)
     });
-    photo("edit-action");
+    photo("unified-chat");
     for label in ["Review selected code", "Other changes · 8 files"] {
         assert!(
             mapped_widget(board.widget.upcast_ref(), &|button: &gtk::Button| {

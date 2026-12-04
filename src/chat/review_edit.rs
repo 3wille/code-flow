@@ -3,37 +3,9 @@ use super::*;
 use crate::backend::review_edit::Draft;
 
 impl Chat {
-    pub(super) fn prepare_review_edit(self: &Rc<Self>) {
-        if self.busy.get() {
-            return;
-        }
-        let request = self.input.text().trim().to_owned();
-        if request.is_empty() {
-            self.status
-                .set_text("Type the change you want to make first.");
-            return;
-        }
-        let context = match (self.context)() {
-            Ok(context) if context["file"].is_string() => context,
-            Ok(_) => {
-                self.status.set_text("Select a step or file to edit.");
-                return;
-            }
-            Err(error) => {
-                self.status.set_text(&error);
-                return;
-            }
-        };
-        self.with_fresh_revision(context, move |chat, context| {
-            chat.prepare_edit_for(context, request);
-        });
-    }
-
-    fn prepare_edit_for(self: &Rc<Self>, context: Value, request: String) {
+    pub(super) fn prepare_edit_for(self: &Rc<Self>, context: Value, request: String) {
         let root = self.root.clone();
-        let scope = pr_scope(context["pr"].as_u64().unwrap_or_default());
-        self.add_edit_activity(&scope, &context, true, &request);
-        let activity_context = context.clone();
+        let revision = json!({"head":context["head"], "file":context["file"], "pr":context["pr"]});
         let cancel = self.cancel.clone();
         cancel.store(false, Ordering::Relaxed);
         self.set_busy(true);
@@ -43,9 +15,8 @@ impl Chat {
             chat.set_busy(false);
             match result {
                 Ok(Ok(draft)) => {
-                    chat.add_edit_activity(&scope, &activity_context, false, "I prepared a diff. You can revise it here or push it from the preview.");
                     chat.status.set_text("Review the proposed diff before pushing.");
-                    chat.review_draft(draft);
+                    chat.review_draft(draft, revision);
                 }
                 Ok(Err(error)) => chat.status.set_text(&error),
                 Err(_) => chat.status.set_text("The edit could not be prepared."),
@@ -53,27 +24,7 @@ impl Chat {
         }));
     }
 
-    fn add_edit_activity(&self, scope: &str, context: &Value, user: bool, text: &str) {
-        let snapshot = json!({"head":context["head"], "file":context["file"], "pr":context["pr"]});
-        let anchor = str_field(&snapshot, "head")
-            .chars()
-            .take(10)
-            .collect::<String>();
-        Card::new(&self.messages, user, &anchor, text);
-        let adjustment = self.scroll.vadjustment();
-        glib::idle_add_local_once(glib::clone!(@weak adjustment => move || {
-            adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.));
-        }));
-        self.history.borrow_mut().push(json!({
-            "role": if user { "user" } else { "assistant" }, "text": text,
-            "context": snapshot, "runtime": null
-        }));
-        if let Err(error) = pi::record_edit_activity(scope, user, text, context) {
-            eprintln!("Could not save editing chat activity: {error}");
-        }
-    }
-
-    fn review_draft(self: &Rc<Self>, draft: Draft) {
+    fn review_draft(self: &Rc<Self>, draft: Draft, revision: Value) {
         let parent = self
             .panel
             .toplevel()
@@ -85,13 +36,20 @@ impl Chat {
             dialog.close();
             if response == gtk::ResponseType::Accept {
                 if let Some(draft) = draft {
+                    chat.draft_context.replace(None);
                     chat.push_review_edit(draft);
                 }
             } else if response == gtk::ResponseType::Apply {
-                chat.status.set_text("Describe how to revise the proposal.");
+                if let Some(draft) = draft {
+                    let mut revision = revision.clone();
+                    revision["diff"] = json!(draft.diff);
+                    chat.draft_context.replace(Some(revision));
+                }
+                chat.status.set_text("The proposed diff is available in this chat.");
                 chat.input.set_text("");
                 chat.input.grab_focus();
             } else {
+                chat.draft_context.replace(None);
                 chat.status.set_text("Proposed edit discarded.");
             }
         }));
