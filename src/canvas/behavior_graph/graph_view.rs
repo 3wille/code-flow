@@ -97,12 +97,10 @@ impl BehaviorGraph {
             }
         }));
         meta.pack_end(&called_change, false, false, 0);
-        let approved = gtk::CheckButton::new();
-        theme::style(&approved, "behavior-approve");
-        approved.set_tooltip_text(Some("Approve this box and go to the next review item"));
-        if let Some(a) = approved.accessible() {
-            a.set_name(&format!("Approve box: {}", node.title));
-        }
+        let approved = super::super::review_widgets::approval(
+            &format!("Approve box: {}", node.title),
+            "Approve this box and go to the next review item",
+        );
         approved.connect_toggled(glib::clone!(@weak c => move |button| {
             let Some(graph) = c.behavior() else { return };
             if graph.syncing.get() { return; }
@@ -116,8 +114,7 @@ impl BehaviorGraph {
         let mut rows = Vec::new();
         let mut outlets = Vec::new();
         for (a, anchor) in node.anchors.iter().enumerate() {
-            let b = gtk::Button::new();
-            theme::style(&b, "behavior-row");
+            let b = super::super::review_widgets::review_step(&anchor.show);
             style(&b, css);
             let h = gtk::Box::new(H, px(6.));
             let s = label(&anchor.show, "behavior-statement");
@@ -130,9 +127,6 @@ impl BehaviorGraph {
                 let evidence = label(&format!("↗{}", anchor.related.len()), "behavior-evidence");
                 style(&evidence, css);
                 h.pack_end(&evidence, false, false, 0);
-            }
-            if let Some(o) = b.accessible() {
-                o.set_name(&anchor.show);
             }
             b.add(&h);
             b.connect_clicked(glib::clone!(@weak c => move |_| {

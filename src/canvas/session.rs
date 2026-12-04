@@ -9,6 +9,7 @@ use super::{
 pub(super) struct ReviewSession {
     progress: Progress,
     pub(super) approved: RefCell<Vec<HashSet<usize>>>,
+    pub(super) manually_approved: RefCell<Vec<HashSet<usize>>>,
     pub(super) approved_boxes: RefCell<HashSet<String>>,
     pub(super) box_changes: RefCell<BoxChanges>,
     pub(super) viewed: RefCell<HashSet<usize>>,
@@ -33,17 +34,20 @@ impl ReviewSession {
         let approved_boxes = progress.approved_boxes().map_err(|e| e.to_string())?;
         let mut viewed = HashSet::new();
         let mut approved = Vec::with_capacity(files.len());
+        let mut manually_approved = Vec::with_capacity(files.len());
         for (i, f) in files.iter().enumerate() {
             let all = patches[i].review_rows();
-            let rows = progress.approved_rows(f, all).map_err(|e| e.to_string())?;
-            if !all.is_empty() && rows.len() == all.len() {
+            let rows = progress.approvals(f, all).map_err(|e| e.to_string())?;
+            if !all.is_empty() && rows.effective.len() == all.len() {
                 viewed.insert(i);
             }
-            approved.push(rows);
+            approved.push(rows.effective);
+            manually_approved.push(rows.manual);
         }
         Ok(Self {
             progress,
             approved: RefCell::new(approved),
+            manually_approved: RefCell::new(manually_approved),
             approved_boxes: RefCell::new(approved_boxes),
             box_changes: RefCell::new(box_changes),
             viewed: RefCell::new(viewed),
@@ -80,7 +84,8 @@ impl ReviewSession {
             self.approved_boxes.borrow_mut().remove(&item.key);
         }
         for (file, rows) in rows {
-            self.set_effective(file, patches[file].review_rows().len(), rows);
+            self.manually_approved.borrow_mut()[file] = rows.manual;
+            self.set_effective(file, patches[file].review_rows().len(), rows.effective);
         }
         Ok(())
     }
@@ -94,7 +99,8 @@ impl ReviewSession {
         value: bool,
     ) -> rusqlite::Result<()> {
         let approved = self.progress.set_rows(patch, all, rows, value)?;
-        self.set_effective(file, all.len(), approved);
+        self.manually_approved.borrow_mut()[file] = approved.manual;
+        self.set_effective(file, all.len(), approved.effective);
         Ok(())
     }
 
@@ -112,6 +118,7 @@ impl ReviewSession {
         } else {
             HashSet::new()
         };
+        self.manually_approved.borrow_mut()[file] = approved.clone();
         self.set_effective(file, all.len(), approved);
         Ok(())
     }
@@ -192,7 +199,7 @@ impl Canvas {
                 self.approve_evidence_selection();
             }
             ReviewTarget::EvidenceFile => {
-                self.approve_focused_evidence();
+                self.toggle_focused_evidence();
             }
             ReviewTarget::FlowBox(node) => {
                 self.set_box_approved(node, !self.box_approved(node), advance_box)
@@ -310,7 +317,7 @@ impl Canvas {
         let newly_approved = value
             && rows
                 .iter()
-                .any(|row| !self.review.approved.borrow()[i].contains(row));
+                .any(|row| !self.review.manually_approved.borrow()[i].contains(row));
         match self.review.set_rows(i, &self.files[i], all, rows, value) {
             Ok(()) => {
                 self.sync_evidence_approvals();

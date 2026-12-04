@@ -129,7 +129,7 @@ impl ReviewProgress {
 }
 
 pub(super) fn approval(name: &str, tooltip: &str) -> gtk::CheckButton {
-    let button = gtk::CheckButton::with_label("Approve");
+    let button = gtk::CheckButton::new();
     theme::style(&button, "behavior-approve");
     button.set_valign(gtk::Align::Center);
     button.set_tooltip_text(Some(tooltip));
@@ -139,9 +139,13 @@ pub(super) fn approval(name: &str, tooltip: &str) -> gtk::CheckButton {
     button
 }
 
-pub(super) fn show_approval(button: &gtk::CheckButton, approved: bool) {
-    button.set_active(approved);
-    button.set_label(if approved { "Approved" } else { "Approve" });
+pub(super) fn review_step(name: &str) -> gtk::Button {
+    let button = gtk::Button::new();
+    theme::style(&button, "behavior-row");
+    if let Some(accessible) = button.accessible() {
+        accessible.set_name(&widgets::display_text(name));
+    }
+    button
 }
 
 pub(super) fn selection_dot(name: &str) -> gtk::ToggleButton {

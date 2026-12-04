@@ -118,9 +118,7 @@ button.flow-next-ready:hover { background-color: @cf_hover; }
 button.behavior-nav-key { padding: 1px 7px; min-height: 20px; min-width: 16px; font-size: 9pt; }
 button.behavior-box-title, button.behavior-box-title:hover { min-height: 0; min-width: 0; border: none; border-radius: 2px; background: transparent; padding: 0; }
 .behavior-approve { padding: 1px 3px; border-radius: 3px; background-color: @cf_raised; }
-.behavior-node .behavior-approve label { color: @cf_text; }
 .behavior-approve:checked { background-color: @cf_good_bg; border-radius: 3px; }
-.behavior-node .behavior-approve:checked label { color: @cf_good; }
 button.review-selection-dot, button.review-selection-dot:hover, button.review-selection-dot:checked {
     min-width: 24px; min-height: 24px; padding: 0; border: 0;
     background: transparent; box-shadow: none;

@@ -52,6 +52,11 @@ pub(super) fn fingerprint(file: &FilePatch) -> String {
     format!("{:x}", Sha256::digest(json))
 }
 
+pub(super) struct RowApprovals {
+    pub(super) manual: HashSet<usize>,
+    pub(super) effective: HashSet<usize>,
+}
+
 impl Progress {
     pub fn open(scope: &str, merge: &str, head: &str) -> Result<Self, String> {
         let mut db = if scope.is_empty() {
@@ -150,14 +155,15 @@ impl Progress {
         Ok(rows)
     }
 
-    fn effective_rows(
+    fn row_approvals(
         &self,
         db: &Connection,
         file: &FilePatch,
         digest: &str,
         all: &[usize],
-    ) -> rusqlite::Result<HashSet<usize>> {
-        let mut result = self.manual_rows(db, file, digest, all)?;
+    ) -> rusqlite::Result<RowApprovals> {
+        let manual = self.manual_rows(db, file, digest, all)?;
+        let mut effective = manual.clone();
         let mut stmt = db.prepare_cached("SELECT approved_rows FROM approved_boxes
             WHERE scope=? AND merge_oid=? AND head=? AND path=? AND fingerprint=? AND file_commit IS ?")?;
         let groups = stmt.query_map(
@@ -172,9 +178,9 @@ impl Progress {
             |r| r.get::<_, String>(0),
         )?;
         for group in groups {
-            result.extend(Self::decode_rows(&group?, all)?);
+            effective.extend(Self::decode_rows(&group?, all)?);
         }
-        Ok(result)
+        Ok(RowApprovals { manual, effective })
     }
 
     #[cfg(test)]
@@ -185,15 +191,20 @@ impl Progress {
         ))
     }
 
-    pub fn approved_rows(
+    pub(super) fn approvals(
         &self,
         file: &FilePatch,
         all: &[usize],
-    ) -> rusqlite::Result<HashSet<usize>> {
+    ) -> rusqlite::Result<RowApprovals> {
         let tx = self.db.unchecked_transaction()?;
-        let rows = self.effective_rows(&tx, file, &fingerprint(file), all)?;
+        let rows = self.row_approvals(&tx, file, &fingerprint(file), all)?;
         tx.commit()?;
         Ok(rows)
+    }
+
+    #[cfg(test)]
+    fn approved_rows(&self, file: &FilePatch, all: &[usize]) -> rusqlite::Result<HashSet<usize>> {
+        Ok(self.approvals(file, all)?.effective)
     }
 
     pub fn approved_boxes(&self) -> rusqlite::Result<HashSet<String>> {
@@ -210,7 +221,7 @@ impl Progress {
         files: &[FilePatch],
         patches: &[PatchText],
         approved: bool,
-    ) -> rusqlite::Result<Vec<(usize, HashSet<usize>)>> {
+    ) -> rusqlite::Result<Vec<(usize, RowApprovals)>> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let file = item.file.map(|i| &files[i]);
         let digest = file.map(fingerprint);
@@ -227,7 +238,7 @@ impl Progress {
         if let (Some(i), Some(digest)) = (item.file, digest) {
             result.push((
                 i,
-                self.effective_rows(&tx, &files[i], &digest, patches[i].review_rows())?,
+                self.row_approvals(&tx, &files[i], &digest, patches[i].review_rows())?,
             ));
         }
         tx.commit()?;
@@ -255,7 +266,7 @@ impl Progress {
         all: &[usize],
         rows: &[usize],
         approved: bool,
-    ) -> rusqlite::Result<HashSet<usize>> {
+    ) -> rusqlite::Result<RowApprovals> {
         let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let digest = fingerprint(file);
         let mut result = self.manual_rows(&tx, file, &digest, all)?;
@@ -273,7 +284,7 @@ impl Progress {
             !all.is_empty() && result.len() == all.len(),
             &result,
         )?;
-        let result = self.effective_rows(&tx, file, &digest, all)?;
+        let result = self.row_approvals(&tx, file, &digest, all)?;
         tx.commit()?;
         Ok(result)
     }
@@ -364,7 +375,10 @@ mod tests {
         {
             let first = persisted(&path, "pr", "one");
             assert_eq!(
-                first.set_rows(&f, &all, &[0, 1, 0, 99], true).unwrap(),
+                first
+                    .set_rows(&f, &all, &[0, 1, 0, 99], true)
+                    .unwrap()
+                    .effective,
                 HashSet::from([0, 1])
             );
             assert!(!first.viewed(&f).unwrap());
@@ -372,14 +386,24 @@ mod tests {
         let next = persisted(&path, "pr", "unrelated-head");
         let other_window = persisted(&path, "pr", "unrelated-head");
         assert_eq!(next.approved_rows(&f, &all).unwrap(), HashSet::from([0, 1]));
-        assert_eq!(next.set_rows(&f, &all, &[1, 2], true).unwrap().len(), 3);
         assert_eq!(
-            other_window.set_rows(&f, &all, &[3], true).unwrap().len(),
+            next.set_rows(&f, &all, &[1, 2], true)
+                .unwrap()
+                .effective
+                .len(),
+            3
+        );
+        assert_eq!(
+            other_window
+                .set_rows(&f, &all, &[3], true)
+                .unwrap()
+                .effective
+                .len(),
             4
         );
         assert!(next.viewed(&f).unwrap());
         assert_eq!(
-            next.set_rows(&f, &all, &[2], false).unwrap(),
+            next.set_rows(&f, &all, &[2], false).unwrap().effective,
             HashSet::from([0, 1, 3])
         );
         assert!(!next.viewed(&f).unwrap());
@@ -440,7 +464,10 @@ mod tests {
             HashSet::from([2, 5])
         );
         assert_eq!(
-            progress.set_rows(&f, &[2, 5], &[5], false).unwrap(),
+            progress
+                .set_rows(&f, &[2, 5], &[5], false)
+                .unwrap()
+                .effective,
             HashSet::from([2])
         );
         assert!(!progress.viewed(&f).unwrap());
@@ -478,6 +505,7 @@ mod tests {
                 .unwrap()
                 .remove(0)
                 .1
+                .effective
         };
 
         first.set_rows(&files[0], all, &[2], true).unwrap();
@@ -486,6 +514,12 @@ mod tests {
             HashSet::from([0, 1, 2])
         );
         assert_eq!(write(&other, "two", &[1, 2, 3], true).len(), 4);
+        assert_eq!(other.approved_boxes().unwrap().len(), 2);
+        let overlap = other.set_rows(&files[0], all, &[1], true).unwrap();
+        assert_eq!(overlap.manual, HashSet::from([1, 2]));
+        let overlap = other.set_rows(&files[0], all, &[1], false).unwrap();
+        assert_eq!(overlap.manual, HashSet::from([2]));
+        assert_eq!(overlap.effective, HashSet::from([0, 1, 2, 3]));
         assert_eq!(other.approved_boxes().unwrap().len(), 2);
         assert_eq!(
             write(&first, "one", &[0, 1], false),

@@ -403,6 +403,38 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     .unwrap();
     let (x, _) = card.translate_coordinates(&board.scroll, 0, 0).unwrap();
     assert!(x >= 0 && x + card.allocated_width() <= board.scroll.allocated_width());
+    let evidence_approve = mapped_widget(card.upcast_ref(), &|button: &gtk::CheckButton| {
+        button.style_context().has_class("behavior-approve")
+    })
+    .unwrap();
+    let evidence_step = mapped_widget(card.upcast_ref(), &|button: &gtk::Button| {
+        button.style_context().has_class("behavior-row")
+    })
+    .unwrap();
+    assert!(!evidence_step.has_tooltip());
+    assert!(!evidence_approve.is_active());
+    for key in [key::space, key::v] {
+        view.grab_focus();
+        assert!(press(key, ModifierType::empty()));
+        assert!(evidence_approve.is_active());
+        assert_eq!(board.file_review_marker(4), "✓");
+        assert!(press(key, ModifierType::empty()));
+        assert!(!evidence_approve.is_active());
+        assert_eq!(board.file_review_marker(4), "○");
+    }
+    evidence_approve.clicked();
+    assert!(evidence_approve.is_active());
+    assert!(approve.is_sensitive());
+    wait_frame();
+    crate::widgets::capture_window(&app.window, &output.join("review-file-card-approved.png"));
+    approve.clicked();
+    assert!(!evidence_approve.is_active());
+    approve.clicked();
+    assert!(evidence_approve.is_active());
+    evidence_approve.clicked();
+    assert!(!evidence_approve.is_active());
+    assert_progress("3 boxes left", "0/3", 0.);
+    assert!(!evidence_step.has_tooltip());
     crate::widgets::capture_window(&app.window, &output.join("review-file-card.png"));
     assert!(press(key::Right, ModifierType::empty()));
     review_file(files[6]);

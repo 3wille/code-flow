@@ -149,7 +149,8 @@ impl ReviewFocus {
         let active = graph.and_then(|g| g.active_review_box());
         let selected_files = c.has_evidence_selection();
         let approved_box = !selected_files && active.is_some_and(|node| c.box_approved(node));
-        let approved_file = !selected_files && c.focused_evidence_approved();
+        let evidence_approval = c.focused_evidence_approval();
+        let approved_file = !selected_files && evidence_approval == Some(true);
         let approved = approved_box || approved_file;
         let next_box = graph.is_some_and(|g| g.next_unapproved_box(c).is_some());
         let next_file = (!next_box).then(|| c.next_unapproved_evidence()).flatten();
@@ -203,13 +204,14 @@ impl ReviewFocus {
                 } else {
                     "Approve this box and go to the next review item"
                 }
+            } else if approved_file {
+                "Undo this card’s approval"
             } else {
                 "Approve the current changes (Space or V)"
             },
         ));
-        self.approve.set_sensitive(
-            active.is_some() || (c.has_evidence_focus() && !approved_file) || selected_files,
-        );
+        self.approve
+            .set_sensitive(active.is_some() || evidence_approval.is_some() || selected_files);
         self.viewed.set_sensitive(file.is_some());
         self.viewed.set_label(
             if file.is_some_and(|file| c.review.viewed.borrow().contains(&file)) {

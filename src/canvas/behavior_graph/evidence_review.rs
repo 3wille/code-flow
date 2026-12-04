@@ -57,19 +57,26 @@ fn selects_a_range_and_toggles_individual_blocks() {
 }
 
 impl Canvas {
-    pub(in crate::canvas) fn focused_evidence_approved(&self) -> bool {
-        let Some((group, file)) = self.evidence_focus.get() else {
-            return false;
-        };
-        group == self.graph_group.get()
-            && self.evidence_approvals.borrow().iter().any(|card| {
-                card.file == file
-                    && !card.rows.is_empty()
-                    && card
-                        .rows
-                        .iter()
-                        .all(|row| self.review.approved.borrow()[file].contains(row))
-            })
+    fn focused_evidence_rows(&self) -> Option<(usize, Rc<[usize]>)> {
+        let (group, file) = self.evidence_focus.get()?;
+        if group != self.graph_group.get() {
+            return None;
+        }
+        let cards = self.evidence_approvals.borrow();
+        let card = cards
+            .iter()
+            .find(|card| card.file == file && !card.rows.is_empty())?;
+        Some((file, card.rows.clone()))
+    }
+
+    fn evidence_rows_approved(&self, file: usize, rows: &[usize]) -> bool {
+        let approved = self.review.manually_approved.borrow();
+        rows.iter().all(|row| approved[file].contains(row))
+    }
+
+    pub(in crate::canvas) fn focused_evidence_approval(&self) -> Option<bool> {
+        let (file, rows) = self.focused_evidence_rows()?;
+        Some(self.evidence_rows_approved(file, &rows))
     }
 
     pub(in crate::canvas) fn next_unapproved_evidence(&self) -> Option<usize> {
@@ -119,31 +126,20 @@ impl Canvas {
         }
     }
 
-    pub(in crate::canvas) fn approve_focused_evidence(&self) -> bool {
-        let Some((group, file)) = self.evidence_focus.get() else {
-            return false;
-        };
-        if group != self.graph_group.get() {
-            return true;
+    pub(in crate::canvas) fn toggle_focused_evidence(&self) {
+        if let Some((file, rows)) = self.focused_evidence_rows() {
+            self.set_review_rows(file, &rows, !self.evidence_rows_approved(file, &rows));
         }
-        let rows = self.flow.borrow().as_ref().and_then(|flow| {
-            flow.changes
-                .groups
-                .get(group)?
-                .files
-                .iter()
-                .find(|entry| entry.file == file)
-                .map(|entry| entry.evidence_review_rows(&self.patches[file]))
-        });
-        if let Some(rows) = rows {
-            if rows
-                .iter()
-                .any(|row| !self.review.approved.borrow()[file].contains(row))
-            {
-                self.set_review_rows(file, &rows, true);
-            }
+    }
+
+    pub(super) fn set_evidence_approval(&self, file: usize, rows: &[usize], value: bool) {
+        if value == self.evidence_rows_approved(file, rows) {
+            return;
         }
-        true
+        if self.evidence_focus.get() != Some((self.graph_group.get(), file)) {
+            self.focus_evidence_file(file);
+        }
+        self.set_review_rows(file, rows, value);
     }
 
     pub(crate) fn has_evidence_selection(&self) -> bool {
@@ -190,7 +186,7 @@ impl Canvas {
     }
 
     pub(in crate::canvas) fn sync_evidence_approvals(&self) {
-        let approved = self.review.approved.borrow();
+        let approved = self.review.manually_approved.borrow();
         self.evidence_approvals.borrow_mut().retain(|control| {
             let Some(card) = control.card.upgrade() else {
                 return false;
@@ -202,7 +198,7 @@ impl Canvas {
                 .count();
             let total = control.rows.len();
             if let Some(button) = control.button.as_ref().and_then(glib::WeakRef::upgrade) {
-                super::super::review_widgets::show_approval(&button, done == total);
+                button.set_active(done == total);
                 button.set_tooltip_text(Some(&format!(
                     "{done} of {total} changes in this block approved"
                 )));

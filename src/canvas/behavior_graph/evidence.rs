@@ -227,19 +227,10 @@ fn place_evidence(
                 &format!("Approve changes in {}", file.path),
                 "Approve the changes shown in this block",
             );
-            if let Some(child) = approve.child() {
-                style(&child, css);
-            }
             let file = *file_index;
             let rows = rows.clone();
             approve.connect_toggled(glib::clone!(@weak c => move |button| {
-                let approved = rows.iter().all(|row| c.review.approved.borrow()[file].contains(row));
-                if button.is_active() && !approved {
-                    c.focus_evidence_file(file);
-                    c.set_review_rows(file, &rows, true);
-                } else if approved && !button.is_active() {
-                    button.set_active(true);
-                }
+                c.set_evidence_approval(file, &rows, button.is_active());
             }));
             file_header.pack_end(&approve, false, false, 0);
             Some(approve.downgrade())
@@ -275,18 +266,13 @@ fn place_evidence(
                 preview.push('\n');
                 preview.push_str(file.patch[range.clone()].trim_end_matches('\n'));
             }
-            let button = gtk::Button::new();
-            theme::style(&button, "behavior-row");
+            let button = super::super::review_widgets::review_step(&format!(
+                "Show patch in {} at {}",
+                file.path, hunk.caption
+            ));
             let excerpt = label(&display_text(&preview), "behavior-path");
             style(&excerpt, css);
             button.add(&excerpt);
-            button.set_tooltip_text(Some("Show this change with context in the diff"));
-            if let Some(accessible) = button.accessible() {
-                accessible.set_name(&display_text(&format!(
-                    "Show patch in {} at {}",
-                    file.path, hunk.caption
-                )));
-            }
             let offset = hunk.start;
             let rows = hunk.rows.clone();
             let id = entry.file;
