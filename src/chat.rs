@@ -226,7 +226,6 @@ struct Chat {
     scroll: gtk::ScrolledWindow,
     input: gtk::Entry,
     send: gtk::Button,
-    prepare_edit: gtk::Button,
     stop: gtk::Button,
     status: gtk::Label,
     root: PathBuf,
@@ -239,6 +238,7 @@ struct Chat {
     revision_checked: Box<dyn Fn(u64, PrRevision, PrRevision)>,
     history: RefCell<Vec<Value>>,
     reply: RefCell<Option<Card>>,
+    draft_context: RefCell<Option<Value>>,
 }
 
 const MODEL_HINT: &str = "Model / effort: checked when sending";
@@ -281,19 +281,14 @@ impl Chat {
         let view = scroll(&messages);
         view.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         panel.pack_start(&view, true, true, 0);
-        let input = entry("Describe a change to the selected code…");
+        let input = entry("Ask a question or request a change…");
         panel.pack_start(&input, false, false, 0);
         let actions = hbox(8);
-        let send = button("Ask");
-        send.set_tooltip_text(Some("Ask a read-only question about the review"));
-        let prepare_edit = button("Prepare edit");
-        prepare_edit.set_tooltip_text(Some("Propose an edit to the current file on your own PR"));
-        prepare_edit.set_sensitive(false);
+        let send = button("Send");
+        crate::theme::style(&send, "primary");
         let stop = button("Stop");
         send.set_sensitive(false);
         stop.set_sensitive(false);
-        actions.pack_start(&prepare_edit, false, false, 0);
-        crate::theme::style(&prepare_edit, "primary");
         actions.pack_start(&send, false, false, 0);
         actions.pack_start(&stop, false, false, 0);
         panel.pack_start(&actions, false, false, 0);
@@ -310,7 +305,6 @@ impl Chat {
             scroll: view,
             input,
             send,
-            prepare_edit,
             stop,
             status,
             root,
@@ -323,21 +317,16 @@ impl Chat {
             revision_checked: Box::new(revision_checked),
             history: Default::default(),
             reply: Default::default(),
+            draft_context: Default::default(),
         });
-        let weak = Rc::downgrade(&obj);
-        obj.send.connect_clicked(move |_| {
-            if let Some(c) = weak.upgrade() {
-                c.send();
-            }
-        });
-        obj.prepare_edit
-            .connect_clicked(glib::clone!(@weak obj => move |_| obj.prepare_review_edit()));
-        let weak = Rc::downgrade(&obj);
-        obj.input.connect_activate(move |_| {
-            if let Some(c) = weak.upgrade() {
-                c.prepare_review_edit();
-            }
-        });
+        obj.send
+            .connect_clicked(glib::clone!(@weak obj => move |_| obj.send()));
+        obj.input
+            .connect_activate(glib::clone!(@weak obj => move |_| {
+                if obj.send.is_sensitive() {
+                    obj.send.emit_clicked();
+                }
+            }));
         let weak = Rc::downgrade(&obj);
         obj.stop.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
@@ -364,7 +353,9 @@ impl Chat {
     }
 
     fn configure(&self, number: Option<u64>, history: Vec<Value>) {
-        self.number.set(number);
+        if self.number.replace(number) != number {
+            self.draft_context.replace(None);
+        }
         self.reply.replace(None);
         self.model.set_text(MODEL_HINT);
         self.model.set_tooltip_text(None);
@@ -412,12 +403,6 @@ impl Chat {
     }
     fn preview(&self) {
         let context = (self.context)();
-        self.prepare_edit.set_sensitive(
-            !self.busy.get()
-                && context
-                    .as_ref()
-                    .is_ok_and(|value| value["file"].is_string()),
-        );
         let message = match context {
             Ok(value) => {
                 let mut s = format!(
@@ -456,7 +441,6 @@ impl Chat {
         self.send
             .set_sensitive(self.number.get().is_some() && !busy);
         self.stop.set_sensitive(busy);
-        self.prepare_edit.set_sensitive(false);
         (self.busy_changed)(busy);
     }
     fn send(self: &Rc<Self>) {
@@ -516,7 +500,14 @@ impl Chat {
         }));
     }
 
-    fn send_question(self: &Rc<Self>, number: u64, question: String, context: Value) {
+    fn send_question(self: &Rc<Self>, number: u64, question: String, mut context: Value) {
+        if let Some(draft) = self.draft_context.borrow().as_ref().filter(|draft| {
+            ["pr", "head", "file"]
+                .iter()
+                .all(|key| draft[*key] == context[*key])
+        }) {
+            context["previous_proposed_diff"] = draft["diff"].clone();
+        }
         self.preview();
         self.set_busy(true);
         self.model.set_text(MODEL_HINT);
@@ -537,6 +528,7 @@ impl Chat {
         self.worker.replace(Some(worker));
         let weak = Rc::downgrade(self);
         let mut answer = String::new();
+        let mut proposed_edit = None;
         glib::timeout_add_local(Duration::from_millis(24), move || {
             let Some(obj) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -579,6 +571,7 @@ impl Chat {
                         redraw = true;
                     }
                     pi::Event::Status(s) => obj.status.set_text(&s),
+                    pi::Event::DraftRequested(request) => proposed_edit = Some(request),
                     pi::Event::Finished(result) => {
                         match result {
                             Ok(()) => {
@@ -600,7 +593,6 @@ impl Chat {
                                 }
                             }
                         }
-                        obj.set_busy(false);
                         finished = true;
                     }
                 }
@@ -628,6 +620,11 @@ impl Chat {
                 }
             }
             if finished {
+                if let Some(request) = proposed_edit.take() {
+                    obj.prepare_edit_for(context.clone(), request);
+                } else {
+                    obj.set_busy(false);
+                }
                 glib::ControlFlow::Break
             } else {
                 glib::ControlFlow::Continue
