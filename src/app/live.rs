@@ -131,7 +131,6 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     app.mode.set_active(Some(1));
     app.pr.set_text("27698");
     app.notebook.hide();
-    app.window.maximize();
     app.cancel.replace(Some(Arc::new(AtomicBool::new(false))));
     app.draw_map(
         &review,
@@ -145,6 +144,10 @@ fn map_and_code_keeps_the_action_with_its_diff() {
             frame.elapsed() >= Duration::from_millis(450)
         });
     };
+    until("open Review maximized", 5, || app.window.is_maximized());
+    let state = app.window.window().unwrap().state();
+    assert!(!state.contains(gdk::WindowState::FULLSCREEN));
+    assert!(app.window.is_decorated());
     until("show the flow map", 10, || app.map_visible());
     wait_frame();
     let board = app.board.borrow().clone().unwrap();
@@ -636,6 +639,10 @@ fn map_and_code_keeps_the_action_with_its_diff() {
     assert!(press(key::v, ModifierType::empty()));
     wait_frame();
     assert!(!file_viewed());
+    app.window.unmaximize();
+    until("restore the Review window", 5, || !app.window.is_maximized());
+    wait_frame();
+    crate::widgets::capture_window(&app.window, &output.join("review-window-restored.png"));
 }
 
 #[test]
@@ -663,7 +670,6 @@ fn review_by_flow() {
         )
     };
     app.start();
-    app.window.maximize();
     assert!(!app.notebook.is_visible(), "Sidebar should start hidden");
     app.toggle_sidebar();
     assert!(app.notebook.is_visible());
@@ -936,7 +942,6 @@ fn offer_refresh_for_a_stale_review() {
     gtk::init().unwrap();
     let app = App::new(crate::theme::Appearance::new(true));
     app.start();
-    app.window.maximize();
     until("branch refresh", 100, || !app.refreshing.get());
     app.mode.set_active(Some(1));
     app.pr.set_text(&number);

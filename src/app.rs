@@ -90,6 +90,7 @@ impl App {
         window.set_title(&title);
         window.set_widget_name("code-flow-review");
         window.set_default_size(1400, 900);
+        window.maximize();
         let outer = vbox(8);
         outer.set_margin(10);
         window.add(&outer);
